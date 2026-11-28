@@ -94,13 +94,13 @@ func (t *MultivariantRendition) unmarshal(v string) error {
 			t.Forced = (val == "YES")
 
 		case "CHANNELS":
-			t.Channels = new(val)
+			t.Channels = &val
 
 		case "URI":
-			t.URI = new(val)
+			t.URI = &val
 
 		case "INSTREAM-ID":
-			t.InStreamID = new(val)
+			t.InStreamID = &val
 		}
 	}
 
