@@ -2,27 +2,28 @@ package storage
 
 import (
 	"io"
+
+	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4/seekablebuffer"
 )
 
 type doubleWriter struct {
-	w1 io.WriteSeeker
-	w2 io.WriteSeeker
+	disk   io.WriteSeeker
+	memory *seekablebuffer.Buffer
 }
 
 func (w *doubleWriter) Write(p []byte) (int, error) {
-	_, err := w.w1.Write(p)
-	if err != nil {
-		return 0, err
+	n, err := w.disk.Write(p)
+	if n > 0 {
+		w.memory.Write(p[:n]) //nolint:errcheck
 	}
-
-	return w.w2.Write(p)
+	return n, err
 }
 
 func (w *doubleWriter) Seek(offset int64, whence int) (int64, error) {
-	_, err := w.w1.Seek(offset, whence)
+	_, err := w.disk.Seek(offset, whence)
 	if err != nil {
 		return 0, err
 	}
 
-	return w.w2.Seek(offset, whence)
+	return w.memory.Seek(offset, whence)
 }
