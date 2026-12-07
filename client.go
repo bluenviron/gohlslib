@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -73,12 +74,46 @@ type ClientOnDataFLACFunc func(pts int64, frame []byte)
 // ClientOnDataKLVFunc is the prototype of the function passed to OnDataKLV().
 type ClientOnDataKLVFunc func(pts int64, uni []byte)
 
-func clientAbsoluteURL(base *url.URL, relative string) (*url.URL, error) {
-	u, err := url.Parse(relative)
+// stricter version of url.Parse, for security reasons.
+func hlsParseURL(s string) (*url.URL, error) {
+	if !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+		return nil, fmt.Errorf("unsupported scheme")
+	}
+
+	u, err := url.Parse(s)
 	if err != nil {
 		return nil, err
 	}
-	return base.ResolveReference(u), nil
+
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("missing hostname")
+	}
+
+	return u, nil
+}
+
+// https://cs.opensource.google/go/go/+/refs/tags/go1.27.4:src/net/http/client.go;l=845
+func defaultCheckRedirect(_ *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
+func clientCheckRedirect(
+	next func(*http.Request, []*http.Request) error,
+) func(*http.Request, []*http.Request) error {
+	if next == nil {
+		next = defaultCheckRedirect
+	}
+
+	return func(req *http.Request, via []*http.Request) error {
+		_, err := hlsParseURL(req.URL.String())
+		if err != nil {
+			return err
+		}
+		return next(req, via)
+	}
 }
 
 // Client is a HLS client.
@@ -182,7 +217,7 @@ func (c *Client) Start() error {
 	}
 
 	var err error
-	c.playlistURL, err = url.Parse(c.URI)
+	c.playlistURL, err = hlsParseURL(c.URI)
 	if err != nil {
 		return err
 	}
@@ -294,11 +329,14 @@ func (c *Client) runInner() error {
 		}
 	})
 
+	httpClient := *c.HTTPClient
+	httpClient.CheckRedirect = clientCheckRedirect(c.HTTPClient.CheckRedirect)
+
 	c.primaryDownloader = &clientPrimaryDownloader{
 		primaryPlaylistURL:        c.playlistURL,
 		startDistance:             c.StartDistance,
 		maxDistance:               c.MaxDistance,
-		httpClient:                c.HTTPClient,
+		httpClient:                &httpClient,
 		errGroup:                  errGroup,
 		onRequest:                 c.OnRequest,
 		onDownloadPrimaryPlaylist: c.OnDownloadPrimaryPlaylist,

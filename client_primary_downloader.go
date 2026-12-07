@@ -16,6 +16,23 @@ import (
 	"github.com/bluenviron/gohlslib/v2/pkg/playlist"
 )
 
+func clientAbsoluteURL(base *url.URL, relative string) (*url.URL, error) {
+	u, err := url.Parse(relative)
+	if err != nil {
+		return nil, err
+	}
+
+	// if "relative" is not a path but a full URL, pass through checks of hlsParseURL.
+	if u.IsAbs() {
+		u, err = hlsParseURL(relative)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return base.ResolveReference(u), nil
+}
+
 func checkSupport(codecs []string) bool {
 	for _, codec := range codecs {
 		if !strings.HasPrefix(codec, "avc1.") &&

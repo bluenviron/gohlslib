@@ -2132,6 +2132,182 @@ func TestClientErrors(t *testing.T) {
 	}
 }
 
+func TestClientInvalidURI(t *testing.T) {
+	for _, ca := range []struct {
+		name        string
+		uri         string
+		expectedErr string
+	}{
+		{"unsupported scheme", "ftp://localhost/index.m3u8", "unsupported scheme"},
+		{"missing scheme", "localhost/index.m3u8", "unsupported scheme"},
+		{"missing hostname", "http:///index.m3u8", "missing hostname"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			c := &gohlslib.Client{
+				URI: ca.uri,
+			}
+			err := c.Start()
+			require.EqualError(t, err, ca.expectedErr)
+		})
+	}
+}
+
+func TestClientInvalidAbsoluteURL(t *testing.T) {
+	for _, ca := range []struct {
+		name        string
+		playlist    func(badURL string) string
+		badURL      string
+		expectedErr string
+	}{
+		{
+			name: "segment, unsupported scheme",
+			playlist: func(badURL string) string {
+				return "#EXTM3U\n" +
+					"#EXT-X-VERSION:3\n" +
+					"#EXT-X-TARGETDURATION:2\n" +
+					"#EXT-X-MEDIA-SEQUENCE:0\n" +
+					"#EXTINF:2,\n" +
+					badURL + "\n" +
+					"#EXT-X-ENDLIST\n"
+			},
+			badURL:      "file:///etc/passwd",
+			expectedErr: "unsupported scheme",
+		},
+		{
+			name: "segment, missing hostname",
+			playlist: func(badURL string) string {
+				return "#EXTM3U\n" +
+					"#EXT-X-VERSION:3\n" +
+					"#EXT-X-TARGETDURATION:2\n" +
+					"#EXT-X-MEDIA-SEQUENCE:0\n" +
+					"#EXTINF:2,\n" +
+					badURL + "\n" +
+					"#EXT-X-ENDLIST\n"
+			},
+			badURL:      "http:///segment.ts",
+			expectedErr: "missing hostname",
+		},
+		{
+			name: "variant, unsupported scheme",
+			playlist: func(badURL string) string {
+				return "#EXTM3U\n" +
+					"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"avc1.640015,mp4a.40.5\"\n" +
+					badURL + "\n"
+			},
+			badURL:      "ftp://localhost/video.m3u8",
+			expectedErr: "unsupported scheme",
+		},
+		{
+			name: "variant, missing hostname",
+			playlist: func(badURL string) string {
+				return "#EXTM3U\n" +
+					"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"avc1.640015,mp4a.40.5\"\n" +
+					badURL + "\n"
+			},
+			badURL:      "http:///video.m3u8",
+			expectedErr: "missing hostname",
+		},
+		{
+			name: "rendition, unsupported scheme",
+			playlist: func(badURL string) string {
+				return "#EXTM3U\n" +
+					"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\"," +
+					"DEFAULT=YES,AUTOSELECT=YES,LANGUAGE=\"en\",URI=\"" + badURL + "\"\n" +
+					"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"avc1.640015,mp4a.40.5\",AUDIO=\"aac\"\n" +
+					"video.m3u8\n"
+			},
+			badURL:      "file:///etc/passwd",
+			expectedErr: "unsupported scheme",
+		},
+		{
+			name: "rendition, missing hostname",
+			playlist: func(badURL string) string {
+				return "#EXTM3U\n" +
+					"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aac\",NAME=\"English\"," +
+					"DEFAULT=YES,AUTOSELECT=YES,LANGUAGE=\"en\",URI=\"" + badURL + "\"\n" +
+					"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"avc1.640015,mp4a.40.5\",AUDIO=\"aac\"\n" +
+					"video.m3u8\n"
+			},
+			badURL:      "http:///audio.m3u8",
+			expectedErr: "missing hostname",
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			httpServ := &http.Server{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet && r.URL.Path == "/index.m3u8" {
+						w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
+						w.Write([]byte(ca.playlist(ca.badURL)))
+						return
+					}
+					w.WriteHeader(http.StatusNotFound)
+				}),
+			}
+
+			ln, err := net.Listen("tcp", "localhost:5780")
+			require.NoError(t, err)
+
+			go httpServ.Serve(ln)
+			defer httpServ.Shutdown(context.Background())
+
+			tr := &http.Transport{}
+			defer tr.CloseIdleConnections()
+
+			c := &gohlslib.Client{
+				URI:        "http://localhost:5780/index.m3u8",
+				HTTPClient: &http.Client{Transport: tr},
+			}
+
+			err = c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			err = c.Wait2()
+			require.EqualError(t, err, ca.expectedErr)
+		})
+	}
+}
+
+func TestClientInvalidRedirect(t *testing.T) {
+	for _, ca := range []struct {
+		name     string
+		location string
+	}{
+		{"unsupported scheme", "ftp://localhost/index.m3u8"},
+		{"missing hostname", "http:///index.m3u8"},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			httpServ := &http.Server{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", ca.location)
+					w.WriteHeader(http.StatusFound)
+				}),
+			}
+
+			ln, err := net.Listen("tcp", "localhost:5780")
+			require.NoError(t, err)
+
+			go httpServ.Serve(ln)
+			defer httpServ.Shutdown(context.Background())
+
+			tr := &http.Transport{}
+			defer tr.CloseIdleConnections()
+
+			c := &gohlslib.Client{
+				URI:        "http://localhost:5780/index.m3u8",
+				HTTPClient: &http.Client{Transport: tr},
+			}
+
+			err = c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			err = c.Wait2()
+			require.ErrorContains(t, err, ca.name)
+		})
+	}
+}
+
 func TestClientVODWithoutPlaylistType(t *testing.T) {
 	videoRecv := make(chan struct{})
 
