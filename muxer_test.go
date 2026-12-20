@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/asticode/go-astits"
@@ -26,6 +29,7 @@ import (
 
 	"github.com/bluenviron/gohlslib/v2"
 	"github.com/bluenviron/gohlslib/v2/pkg/codecs"
+	"github.com/bluenviron/gohlslib/v2/pkg/playlist"
 )
 
 var testTime = time.Date(2010, 0o1, 0o1, 0o1, 0o1, 0o1, 0, time.UTC)
@@ -104,6 +108,38 @@ var testAudioTrack2 = &gohlslib.Track{
 	ClockRate: 44100,
 	Name:      "German",
 	Language:  "de",
+}
+
+func waitForMuxerEvent(t *testing.T, done <-chan struct{}, event string) {
+	t.Helper()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for %s", event)
+	}
+}
+
+type waitNotifyingContext struct {
+	context.Context
+	onWait func()
+}
+
+func (c waitNotifyingContext) Done() <-chan struct{} {
+	c.onWait()
+	return c.Context.Done()
+}
+
+type blockingHeaderRecorder struct {
+	*httptest.ResponseRecorder
+	started chan struct{}
+	resume  <-chan struct{}
+}
+
+func (w *blockingHeaderRecorder) WriteHeader(code int) {
+	close(w.started)
+	<-w.resume
+	w.ResponseRecorder.WriteHeader(code)
 }
 
 type dummyResponseWriter struct {
@@ -2815,4 +2851,158 @@ func TestMuxerPreloadHint(t *testing.T) {
 			}},
 		}},
 	}}, parts)
+}
+
+func TestMuxerBlockingRequests(t *testing.T) {
+	for _, ca := range []struct {
+		name             string
+		path             string
+		publishedSamples int
+	}{
+		{"multivariant playlist", "/index.m3u8", 0},
+		{"initial media playlist", "/video1_stream.m3u8", 0},
+		{"blocking reload", "/video1_stream.m3u8?_HLS_msn=8&_HLS_part=0", 2},
+		{"preload hint", "", 2},
+	} {
+		for _, action := range []string{"cancel", "close"} {
+			t.Run(ca.name+"/"+action, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					track := &gohlslib.Track{
+						Codec:     &codecs.H264{SPS: testH264SPS, PPS: []byte{8}},
+						ClockRate: 90000,
+					}
+					m := &gohlslib.Muxer{Tracks: []*gohlslib.Track{track}}
+					require.NoError(t, m.Start())
+					closeMuxer := sync.OnceFunc(m.Close)
+					defer closeMuxer()
+
+					writeKeyframe := func(i int) {
+						t.Helper()
+						require.NoError(t, m.WriteH264(track, testTime, int64(i)*90000, [][]byte{testH264SPS, {8}, {5}}))
+					}
+					for i := range ca.publishedSamples {
+						writeKeyframe(i)
+					}
+
+					path := ca.path
+					if path == "" {
+						body, _, err := doRequest(m, "video1_stream.m3u8")
+						require.NoError(t, err)
+						var pl playlist.Media
+						require.NoError(t, pl.Unmarshal(body))
+						require.NotNil(t, pl.PreloadHint)
+						path = "/" + pl.PreloadHint.URI
+					}
+
+					startRequest := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+						req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+						res := httptest.NewRecorder()
+						done := make(chan *httptest.ResponseRecorder, 1)
+						go func() {
+							m.Handle(res, req)
+							done <- res
+						}()
+						return done
+					}
+
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					done := startRequest(ctx)
+					doneOther := startRequest(t.Context())
+					synctest.Wait()
+					require.Empty(t, done, "request did not block")
+					require.Empty(t, doneOther, "second request did not block")
+
+					if action == "close" {
+						closeMuxer()
+						synctest.Wait()
+						for _, req := range []<-chan *httptest.ResponseRecorder{done, doneOther} {
+							require.Len(t, req, 1, "handler did not return after muxer close")
+							require.Equal(t, http.StatusNotFound, (<-req).Code)
+						}
+						return
+					}
+
+					cancel()
+					synctest.Wait()
+					require.Len(t, done, 1, "handler did not return after request cancellation")
+					res := <-done
+					require.Equal(t, http.StatusServiceUnavailable, res.Code)
+					require.Zero(t, res.Body.Len())
+					require.Empty(t, doneOther, "second request stopped waiting after cancellation")
+
+					if ca.publishedSamples == 0 {
+						writeKeyframe(0)
+						writeKeyframe(1)
+					} else {
+						require.NoError(t, m.WriteH264(track, testTime, 2*90000, [][]byte{{1}}))
+					}
+
+					synctest.Wait()
+					require.Len(t, doneOther, 1, "second handler did not return after media update")
+					res = <-doneOther
+					require.Equal(t, http.StatusOK, res.Code)
+					require.NotZero(t, res.Body.Len())
+				})
+			})
+		}
+	}
+}
+
+func TestMuxerCancelResponseDoesNotBlockPublication(t *testing.T) {
+	track := &gohlslib.Track{
+		Codec:     &codecs.H264{SPS: testH264SPS, PPS: []byte{8}},
+		ClockRate: 90000,
+	}
+	m := &gohlslib.Muxer{Tracks: []*gohlslib.Track{track}}
+	require.NoError(t, m.Start())
+	defer m.Close()
+
+	writeKeyframe := func(second int64) error {
+		return m.WriteH264(track, testTime, second*90000, [][]byte{testH264SPS, {8}, {5}})
+	}
+	require.NoError(t, writeKeyframe(0))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	requestWaiting := make(chan struct{})
+	req := httptest.NewRequestWithContext(waitNotifyingContext{
+		Context: ctx,
+		onWait:  sync.OnceFunc(func() { close(requestWaiting) }),
+	}, http.MethodGet, "/index.m3u8", nil)
+
+	resumeResponse := make(chan struct{})
+	unblockResponse := sync.OnceFunc(func() { close(resumeResponse) })
+	defer unblockResponse()
+	res := &blockingHeaderRecorder{
+		ResponseRecorder: httptest.NewRecorder(),
+		started:          make(chan struct{}),
+		resume:           resumeResponse,
+	}
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		m.Handle(res, req)
+	}()
+	waitForMuxerEvent(t, requestWaiting, "the playlist request to wait for media")
+
+	cancel()
+	waitForMuxerEvent(t, res.started, "the canceled response to start")
+
+	rotationDone := make(chan struct{})
+	var rotationErr error
+	go func() {
+		defer close(rotationDone)
+		rotationErr = writeKeyframe(1)
+	}()
+	defer func() {
+		unblockResponse()
+		<-rotationDone
+	}()
+	waitForMuxerEvent(t, rotationDone, "rotation to finish while the canceled response is paused")
+	require.NoError(t, rotationErr)
+
+	unblockResponse()
+	waitForMuxerEvent(t, requestDone, "the canceled playlist handler to return")
+	require.Equal(t, http.StatusServiceUnavailable, res.Code)
 }

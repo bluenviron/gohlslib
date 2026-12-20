@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/av1"
@@ -102,8 +101,7 @@ type muxerStream struct {
 	segmentMaxSize uint64
 	segmentCount   int
 	onEncodeError  MuxerOnEncodeErrorFunc
-	mutex          *sync.Mutex
-	cond           *sync.Cond
+	parent         *Muxer
 	prefix         string
 	storageFactory storage.Factory
 	directory      string
@@ -126,7 +124,6 @@ type muxerStream struct {
 	nextPart               *muxerPart // low-latency only
 	initFilePresent        bool       // fmp4 only
 	segmentDeleteCount     int
-	closed                 bool
 	targetDuration         int
 	partTargetDuration     time.Duration
 }
@@ -158,8 +155,6 @@ func (s *muxerStream) initialize() error {
 }
 
 func (s *muxerStream) close() {
-	s.closed = true
-
 	for _, segment := range s.segments {
 		segment.close()
 	}
@@ -331,14 +326,13 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 
 		switch {
 		case msn != "":
-			content, maxAge := func() ([]byte, string) {
-				s.mutex.Lock()
-				defer s.mutex.Unlock()
+			content, maxAge, status := func() ([]byte, string, int) {
+				s.parent.mutex.Lock()
+				defer s.parent.mutex.Unlock()
 
 				for {
-					if s.closed {
-						w.WriteHeader(http.StatusNotFound)
-						return nil, ""
+					if s.parent.closed {
+						return nil, "", http.StatusNotFound
 					}
 
 					// If the _HLS_msn is greater than the Media Sequence Number of the last
@@ -347,15 +341,16 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 					// Advance Part Limit, then the server SHOULD immediately return Bad
 					// Request, such as HTTP 400.
 					if msnint > (s.nextSegmentID+1) || msnint < (s.nextSegmentID-uint64(len(s.segments)-1)) {
-						w.WriteHeader(http.StatusBadRequest)
-						return nil, ""
+						return nil, "", http.StatusBadRequest
 					}
 
 					if s.hasContent() && s.hasPart(msnint, partint) {
 						break
 					}
 
-					s.cond.Wait()
+					if !s.parent.waitForMediaUpdate(r.Context()) {
+						return nil, "", http.StatusServiceUnavailable
+					}
 				}
 
 				var byts []byte
@@ -364,19 +359,21 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 					r.URL.RawQuery,
 				)
 				if err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return nil, ""
+					return nil, "", http.StatusInternalServerError
 				}
 
-				return byts, s.mediaPlaylistMaxAge()
+				return byts, s.mediaPlaylistMaxAge(), http.StatusOK
 			}()
 
-			if content != nil {
-				w.Header().Set("Cache-Control", maxAge)
-				w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
-				w.WriteHeader(http.StatusOK)
-				w.Write(content)
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				return
 			}
+
+			w.Header().Set("Cache-Control", maxAge)
+			w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
+			w.WriteHeader(http.StatusOK)
+			w.Write(content)
 			return
 
 		case part != "": // part without msn is not supported.
@@ -385,21 +382,22 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	content, maxAge := func() ([]byte, string) {
-		s.mutex.Lock()
-		defer s.mutex.Unlock()
+	content, maxAge, status := func() ([]byte, string, int) {
+		s.parent.mutex.Lock()
+		defer s.parent.mutex.Unlock()
 
 		for {
-			if s.closed {
-				w.WriteHeader(http.StatusNotFound)
-				return nil, ""
+			if s.parent.closed {
+				return nil, "", http.StatusNotFound
 			}
 
 			if s.hasContent() {
 				break
 			}
 
-			s.cond.Wait()
+			if !s.parent.waitForMediaUpdate(r.Context()) {
+				return nil, "", http.StatusServiceUnavailable
+			}
 		}
 
 		byts, err := s.generateMediaPlaylist(
@@ -407,19 +405,21 @@ func (s *muxerStream) handleMediaPlaylist(w http.ResponseWriter, r *http.Request
 			r.URL.RawQuery,
 		)
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return nil, ""
+			return nil, "", http.StatusInternalServerError
 		}
 
-		return byts, s.mediaPlaylistMaxAge()
+		return byts, s.mediaPlaylistMaxAge(), http.StatusOK
 	}()
 
-	if content != nil {
-		w.Header().Set("Cache-Control", maxAge)
-		w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
-		w.WriteHeader(http.StatusOK)
-		w.Write(content)
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+		return
 	}
+
+	w.Header().Set("Cache-Control", maxAge)
+	w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
+	w.WriteHeader(http.StatusOK)
+	w.Write(content)
 }
 
 func (s *muxerStream) generateMediaPlaylistMPEGTS(
@@ -728,11 +728,11 @@ func (s *muxerStream) rotateParts(
 		s.server.registerPath(
 			partPath,
 			func(w http.ResponseWriter, r *http.Request) {
-				s.mutex.Lock()
+				s.parent.mutex.Lock()
 
 				for {
-					if s.closed {
-						s.mutex.Unlock()
+					if s.parent.closed {
+						s.parent.mutex.Unlock()
 						w.WriteHeader(http.StatusNotFound)
 						return
 					}
@@ -741,12 +741,16 @@ func (s *muxerStream) rotateParts(
 						break
 					}
 
-					s.cond.Wait()
+					if !s.parent.waitForMediaUpdate(r.Context()) {
+						s.parent.mutex.Unlock()
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 				}
 
 				h := s.server.getPathHandler(partPath)
 
-				s.mutex.Unlock()
+				s.parent.mutex.Unlock()
 
 				if h != nil {
 					h(w, r)

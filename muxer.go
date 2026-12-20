@@ -1,6 +1,7 @@
 package gohlslib
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -201,7 +202,7 @@ type Muxer struct {
 	//
 
 	mutex          sync.Mutex
-	cond           *sync.Cond
+	mediaUpdated   chan struct{}
 	mtracks        []*muxerTrack
 	mtracksByTrack map[*Track]*muxerTrack
 	streams        []*muxerStream
@@ -321,7 +322,7 @@ func (m *Muxer) Start() error {
 		}
 	}
 
-	m.cond = sync.NewCond(&m.mutex)
+	m.mediaUpdated = make(chan struct{})
 	m.mtracksByTrack = make(map[*Track]*muxerTrack)
 
 	m.segmenter = &muxerSegmenter{
@@ -388,8 +389,7 @@ func (m *Muxer) Start() error {
 			segmentMaxSize: m.SegmentMaxSize,
 			segmentCount:   m.SegmentCount,
 			onEncodeError:  m.OnEncodeError,
-			mutex:          &m.mutex,
-			cond:           m.cond,
+			parent:         m,
 			prefix:         m.prefix,
 			storageFactory: m.storageFactory,
 			directory:      m.Directory,
@@ -441,8 +441,7 @@ func (m *Muxer) Start() error {
 				segmentMaxSize: m.SegmentMaxSize,
 				segmentCount:   m.SegmentCount,
 				onEncodeError:  m.OnEncodeError,
-				mutex:          &m.mutex,
-				cond:           m.cond,
+				parent:         m,
 				prefix:         m.prefix,
 				storageFactory: m.storageFactory,
 				directory:      m.Directory,
@@ -486,9 +485,8 @@ func (m *Muxer) Close() {
 		stream.close()
 	}
 
+	m.notifyMediaUpdate()
 	m.mutex.Unlock()
-
-	m.cond.Broadcast()
 }
 
 // WriteAV1 writes an AV1 temporal unit.
@@ -599,15 +597,14 @@ func (m *Muxer) createFirstSegment(nextDTS time.Duration, nextNTP time.Time) err
 
 func (m *Muxer) rotateParts(nextDTS time.Duration) error {
 	m.mutex.Lock()
-	err := m.rotatePartsInner(nextDTS)
-	m.mutex.Unlock()
+	defer m.mutex.Unlock()
 
+	err := m.rotatePartsInner(nextDTS)
 	if err != nil {
 		return err
 	}
 
-	m.cond.Broadcast()
-
+	m.notifyMediaUpdate()
 	return nil
 }
 
@@ -635,15 +632,14 @@ func (m *Muxer) rotateSegments(
 	nextNTP time.Time,
 ) error {
 	m.mutex.Lock()
-	err := m.rotateSegmentsInner(nextDTS, nextNTP)
-	m.mutex.Unlock()
+	defer m.mutex.Unlock()
 
+	err := m.rotateSegmentsInner(nextDTS, nextNTP)
 	if err != nil {
 		return err
 	}
 
-	m.cond.Broadcast()
-
+	m.notifyMediaUpdate()
 	return nil
 }
 
@@ -698,34 +694,53 @@ func (m *Muxer) savePlaylists() error {
 	return os.WriteFile(filepath.Join(m.Directory, "index.m3u8"), byts, 0o644)
 }
 
+func (m *Muxer) notifyMediaUpdate() {
+	close(m.mediaUpdated)
+	m.mediaUpdated = make(chan struct{})
+}
+
+func (m *Muxer) waitForMediaUpdate(ctx context.Context) bool {
+	updated := m.mediaUpdated
+	m.mutex.Unlock()
+	defer m.mutex.Lock()
+
+	select {
+	case <-updated:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (m *Muxer) handleMultivariantPlaylist(w http.ResponseWriter, r *http.Request) {
-	buf := func() []byte {
+	buf, status := func() ([]byte, int) {
 		m.mutex.Lock()
 		defer m.mutex.Unlock()
 
 		for {
 			if m.closed {
-				w.WriteHeader(http.StatusNotFound)
-				return nil
+				return nil, http.StatusNotFound
 			}
 
 			if m.streams[0].hasContent() {
 				break
 			}
 
-			m.cond.Wait()
+			if !m.waitForMediaUpdate(r.Context()) {
+				return nil, http.StatusServiceUnavailable
+			}
 		}
 
 		buf, err := m.generateMultivariantPlaylist(r.URL.RawQuery)
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return nil
+			return nil, http.StatusInternalServerError
 		}
 
-		return buf
+		return buf, http.StatusOK
 	}()
 
-	if buf == nil {
+	if status != http.StatusOK {
+		w.WriteHeader(status)
 		return
 	}
 
