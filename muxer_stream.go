@@ -30,8 +30,11 @@ func mediaPlaylistPath(streamID string) string {
 	return streamID + "_stream.m3u8"
 }
 
-func initFilePath(prefix string, streamID string) string {
-	return prefix + "_" + streamID + "_init.mp4"
+func initFilePath(prefix string, streamID string, initID uint64) string {
+	if initID == 0 {
+		return prefix + "_" + streamID + "_init.mp4"
+	}
+	return prefix + "_" + streamID + "_init" + strconv.FormatUint(initID, 10) + ".mp4"
 }
 
 func filterOutHLSParams(rawQuery string) string {
@@ -123,7 +126,9 @@ type muxerStream struct {
 	nextSegment            muxerSegment
 	nextPart               *muxerPart // low-latency only
 	initFilePresent        bool       // fmp4 only
+	initID                 uint64     // fmp4 only
 	segmentDeleteCount     int
+	discontinuitySequence  int // fmp4 only
 	targetDuration         int
 	partTargetDuration     time.Duration
 }
@@ -480,25 +485,32 @@ func (s *muxerStream) generateMediaPlaylistFMP4(
 
 	skipped := 0
 
-	// EXT-X-MAP must be kept in delta updates too, otherwise iOS clients stop playback
-	mapURI := initFilePath(s.prefix, s.id)
-	if rawQuery != "" {
-		mapURI += "?" + rawQuery
+	mapOf := func(initPath string) *playlist.MediaMap {
+		uri := initPath
+		if rawQuery != "" {
+			uri += "?" + rawQuery
+		}
+		return &playlist.MediaMap{URI: uri}
 	}
 
-	pl.Map = &playlist.MediaMap{
-		URI: mapURI,
+	// EXT-X-MAP must be kept in delta updates too, otherwise iOS clients stop playback
+	initPath := s.firstInitPath()
+	pl.Map = mapOf(initPath)
+
+	// EXT-X-DISCONTINUITY-SEQUENCE is mandatory when there's a EXT-X-DISCONTINUITY
+	if s.discontinuitySequence != 0 || s.hasDiscontinuity() {
+		pl.DiscontinuitySequence = &s.discontinuitySequence
 	}
 
 	if isDeltaUpdate {
 		var curDuration time.Duration
 		shown := 0
-		for _, segment := range s.segments {
+		for _, segment := range slices.Backward(s.segments) {
+			shown++
 			curDuration += segment.getDuration()
 			if curDuration >= skipBoundary {
 				break
 			}
-			shown++
 		}
 		skipped = len(s.segments) - shown
 
@@ -520,11 +532,17 @@ func (s *muxerStream) generateMediaPlaylistFMP4(
 			}
 
 			plse := &playlist.MediaSegment{
-				Duration: seg.getDuration(),
-				URI:      u,
+				Duration:      seg.getDuration(),
+				URI:           u,
+				Discontinuity: seg.discontinuity,
 			}
 
-			if (len(s.segments) - i) <= 2 {
+			if seg.initPath != initPath {
+				initPath = seg.initPath
+				plse.Map = mapOf(initPath)
+			}
+
+			if (len(s.segments)-i) <= 2 || seg.discontinuity {
 				plse.DateTime = &seg.startNTP
 			}
 
@@ -555,7 +573,17 @@ func (s *muxerStream) generateMediaPlaylistFMP4(
 	}
 
 	if s.variant == MuxerVariantLowLatency {
-		for _, part := range s.nextSegment.(*muxerSegmentFMP4).parts {
+		nextSegment := s.nextSegment.(*muxerSegmentFMP4)
+
+		if len(nextSegment.parts) != 0 {
+			pl.PartsDiscontinuity = nextSegment.discontinuity
+
+			if nextSegment.initPath != initPath {
+				pl.PartsMap = mapOf(nextSegment.initPath)
+			}
+		}
+
+		for _, part := range nextSegment.parts {
 			u := part.path
 			if rawQuery != "" {
 				u += "?" + rawQuery
@@ -582,7 +610,77 @@ func (s *muxerStream) generateMediaPlaylistFMP4(
 	return pl.Marshal()
 }
 
+func (s *muxerStream) firstInitPath() string {
+	for _, segment := range s.segments {
+		if seg, ok := segment.(*muxerSegmentFMP4); ok {
+			return seg.initPath
+		}
+	}
+	return ""
+}
+
+func (s *muxerStream) hasDiscontinuity() bool {
+	for _, segment := range s.segments {
+		if seg, ok := segment.(*muxerSegmentFMP4); ok && seg.discontinuity {
+			return true
+		}
+	}
+
+	nextSegment, ok := s.nextSegment.(*muxerSegmentFMP4)
+	return ok && nextSegment.discontinuity
+}
+
+// canDeleteSegment returns whether the first segment can be deleted.
+// Segments are shorter than the minimum duration when the video size changes,
+// therefore their count is not enough to guarantee that clients have the time to download them.
+func (s *muxerStream) canDeleteSegment() bool {
+	if len(s.segments) <= s.segmentCount {
+		return false
+	}
+
+	var duration time.Duration
+	for _, segment := range s.segments[1:] {
+		duration += segment.getDuration()
+	}
+
+	return duration >= time.Duration(s.segmentCount)*s.parent.SegmentMinDuration
+}
+
+func (s *muxerStream) deleteFirstSegment() {
+	toDelete := s.segments[0]
+	s.segments = s.segments[1:]
+	s.segmentDeleteCount++
+
+	if toDeleteSeg, ok := toDelete.(*muxerSegmentFMP4); ok {
+		for _, part := range toDeleteSeg.parts {
+			s.server.unregisterPath(part.path)
+		}
+
+		if toDeleteSeg.discontinuity {
+			s.discontinuitySequence++
+		}
+
+		if toDeleteSeg.initPath != s.firstInitPath() {
+			s.deleteInitFile(toDeleteSeg.initPath)
+		}
+	}
+
+	toDelete.close()
+
+	s.server.unregisterPath(toDelete.getPath())
+}
+
+func (s *muxerStream) deleteInitFile(path string) {
+	s.server.unregisterPath(path)
+
+	if s.directory != "" && s.variant != MuxerVariantLowLatency {
+		os.Remove(filepath.Join(s.directory, path))
+	}
+}
+
 func (s *muxerStream) generateAndCacheInitFile() error {
+	path := initFilePath(s.prefix, s.id, s.initID)
+
 	var init fmp4.Init
 	trackID := 1
 
@@ -604,7 +702,7 @@ func (s *muxerStream) generateAndCacheInitFile() error {
 	initFile := w.Bytes()
 
 	if s.directory != "" && s.variant != MuxerVariantLowLatency {
-		err = os.WriteFile(filepath.Join(s.directory, initFilePath(s.prefix, s.id)), initFile, 0o644)
+		err = os.WriteFile(filepath.Join(s.directory, path), initFile, 0o644)
 		if err != nil {
 			return err
 		}
@@ -618,7 +716,7 @@ func (s *muxerStream) generateAndCacheInitFile() error {
 	}
 
 	s.server.registerPath(
-		initFilePath(s.prefix, s.id),
+		path,
 		func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Cache-Control", "public, max-age="+segmentMaxAge)
 			w.Header().Set("Content-Type", contentType)
@@ -659,6 +757,7 @@ func (s *muxerStream) createFirstSegment(
 			id:             s.nextSegmentID,
 			startNTP:       nextNTP,
 			startDTS:       nextDTS,
+			initPath:       initFilePath(s.prefix, s.id, s.initID),
 		}
 		err := seg.initialize()
 		if err != nil {
@@ -779,6 +878,12 @@ func (s *muxerStream) rotateParts(
 	// so it's better to reset it every time.
 	if s.isLeading {
 		partTargetDuration := partTargetDuration(s.segments, s.nextSegment.(*muxerSegmentFMP4).parts)
+
+		// when the video size changes repeatedly, there might be no full-length parts.
+		if partTargetDuration < s.parent.PartMinDuration {
+			partTargetDuration = max(s.partTargetDuration, s.parent.PartMinDuration)
+		}
+
 		if s.partTargetDuration == 0 {
 			s.partTargetDuration = partTargetDuration
 		} else if partTargetDuration != s.partTargetDuration {
@@ -794,6 +899,7 @@ func (s *muxerStream) rotateParts(
 func (s *muxerStream) rotateSegments(
 	nextDTS time.Duration,
 	nextNTP time.Time,
+	discontinuity bool,
 ) error {
 	if s.variant != MuxerVariantMPEGTS {
 		err := s.rotateParts(nextDTS, false)
@@ -853,22 +959,8 @@ func (s *muxerStream) rotateSegments(
 		})
 
 	// delete old segments and parts
-	if len(s.segments) > s.segmentCount {
-		toDelete := s.segments[0]
-
-		if toDeleteSeg, ok := toDelete.(*muxerSegmentFMP4); ok {
-			for _, part := range toDeleteSeg.parts {
-				s.server.unregisterPath(part.path)
-			}
-		}
-
-		toDelete.close()
-
-		s.server.unregisterPath(toDelete.getPath())
-
-		s.segments = s.segments[1:]
-
-		s.segmentDeleteCount++
+	for s.canDeleteSegment() {
+		s.deleteFirstSegment()
 	}
 
 	if s.variant != MuxerVariantMPEGTS && !s.initFilePresent {
@@ -877,6 +969,19 @@ func (s *muxerStream) rotateSegments(
 			return err
 		}
 		s.initFilePresent = true
+	}
+
+	for _, track := range s.tracks {
+		if track.nextCodec != nil {
+			copyCodec(track.Codec, track.nextCodec)
+			track.nextCodec = nil
+
+			s.initID++
+			err = s.generateAndCacheInitFile()
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	if s.variant == MuxerVariantMPEGTS { //nolint:dupl
@@ -905,6 +1010,8 @@ func (s *muxerStream) rotateSegments(
 			id:             s.nextSegmentID,
 			startNTP:       nextNTP,
 			startDTS:       nextDTS,
+			discontinuity:  discontinuity,
+			initPath:       initFilePath(s.prefix, s.id, s.initID),
 		}
 		err = seg.initialize()
 		if err != nil {
@@ -926,7 +1033,11 @@ func (s *muxerStream) rotateSegments(
 	}
 
 	if s.isLeading {
-		targetDuration := targetDuration(s.segments)
+		// segments can be shorter than the minimum duration when the video size changes
+		targetDuration := max(
+			targetDuration(s.segments),
+			int(math.Round(s.parent.SegmentMinDuration.Seconds())),
+		)
 		if s.targetDuration == 0 {
 			s.targetDuration = targetDuration
 		} else if targetDuration > s.targetDuration {

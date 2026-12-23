@@ -42,6 +42,21 @@ var testH264SPS = []byte{
 	0x20,
 }
 
+// baseline profile without POC
+var testH264SPS360p = []byte{
+	0x67, 0x42, 0xc0, 0x1e, 0xd9, 0x00, 0xa0, 0x2f,
+	0xf9, 0x70, 0x11, 0x00, 0x00, 0x03, 0x00, 0x01,
+	0x00, 0x00, 0x03, 0x00, 0x3c, 0x0f, 0x16, 0x2e,
+	0x48,
+}
+
+var testH264SPS720p = []byte{
+	0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50,
+	0x05, 0xbb, 0x01, 0x6c, 0x80, 0x00, 0x00, 0x03,
+	0x00, 0x80, 0x00, 0x00, 0x1e, 0x07, 0x8c, 0x18,
+	0xcb,
+}
+
 var testH264PPS = []byte{0x01, 0x02, 0x03, 0x04}
 
 var testH265VPS = []byte{
@@ -59,14 +74,34 @@ var testH265SPS = []byte{
 	0xe0, 0x80,
 }
 
+var testH265SPS360p = []byte{
+	0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03,
+	0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+	0x00, 0x3f, 0xa0, 0x05, 0x02, 0x01, 0x69, 0x65,
+	0x95, 0x9a, 0x49, 0x32, 0xbc, 0x05, 0xa0, 0x20,
+	0x00, 0x00, 0x03, 0x00, 0x20, 0x00, 0x00, 0x03,
+	0x03, 0xc1,
+}
+
 var testH265PPS = []byte{0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40}
 
 var testAV1SequenceHeader = []byte{8, 0, 0, 0, 66, 167, 191, 230, 46, 223, 200, 66}
+
+var testAV1SequenceHeader360p = []byte{
+	0x08, 0x02, 0x00, 0x00, 0x0d, 0x66, 0x27, 0xfb,
+	0x38, 0xd5, 0xf3, 0x00, 0x80,
+}
 
 var testVP9KeyFrame = []byte{
 	0x82, 0x49, 0x83, 0x42, 0x00, 0x77, 0xf0, 0x32,
 	0x34, 0x30, 0x38, 0x24, 0x1c, 0x19, 0x40, 0x18,
 	0x03, 0x40, 0x5f, 0xb4,
+}
+
+var testVP9KeyFrame360p = []byte{
+	0x82, 0x49, 0x83, 0x42, 0x00, 0x27, 0xf0, 0x16,
+	0x76, 0x04, 0x38, 0x24, 0x1c, 0x18, 0x4a, 0x10,
+	0x07, 0xa0, 0x7f, 0xdd,
 }
 
 var testAACConfig = mpeg4audio.AudioSpecificConfig{
@@ -2134,16 +2169,8 @@ func TestMuxerDynamicParams(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, testH264SPS, init1.Tracks[0].Codec.(*mp4codecs.H264).SPS)
 
-	// SPS (720p)
-	testH264SPS2 := []byte{
-		0x67, 0x64, 0x00, 0x1f, 0xac, 0xd9, 0x40, 0x50,
-		0x05, 0xbb, 0x01, 0x6c, 0x80, 0x00, 0x00, 0x03,
-		0x00, 0x80, 0x00, 0x00, 0x1e, 0x07, 0x8c, 0x18,
-		0xcb,
-	}
-
 	err = m.WriteH264(testVideoTrack, testTime, 3*90000, [][]byte{
-		testH264SPS2,
+		testH264SPS720p,
 		{0x65, 0x88, 0x84, 0x00, 0x33, 0xff}, // IDR
 		{2},
 	})
@@ -2161,7 +2188,7 @@ func TestMuxerDynamicParams(t *testing.T) {
 		"#EXT-X-INDEPENDENT-SEGMENTS\n"+
 		"\n"+
 		"#EXT-X-STREAM-INF:BANDWIDTH=912,AVERAGE-BANDWIDTH=752,"+
-		"CODECS=\"avc1.42c028\",RESOLUTION=1920x1080,FRAME-RATE=30.000\n"+
+		"CODECS=\"avc1.64001f\",RESOLUTION=1280x720,FRAME-RATE=30.000\n"+
 		"video1_stream.m3u8\n", string(index2))
 
 	byts, _, err = doRequest(m, "video1_stream.m3u8")
@@ -2170,12 +2197,15 @@ func TestMuxerDynamicParams(t *testing.T) {
 		`#EXT-X-VERSION:10\n` +
 		`#EXT-X-TARGETDURATION:2\n` +
 		`#EXT-X-MEDIA-SEQUENCE:1\n` +
+		`#EXT-X-DISCONTINUITY-SEQUENCE:0\n` +
 		`#EXT-X-MAP:URI="(.*?_init.mp4)"\n` +
 		`#EXTINF:1.00000,\n` +
 		`(.*?_seg1\.mp4)\n` +
 		`#EXT-X-PROGRAM-DATE-TIME:(.*?)\n` +
 		`#EXTINF:1.00000,\n` +
 		`(.*?_seg2\.mp4)\n` +
+		`#EXT-X-DISCONTINUITY\n` +
+		`#EXT-X-MAP:URI="(.*?_init1.mp4)"\n` +
 		`#EXT-X-PROGRAM-DATE-TIME:(.*?)\n` +
 		`#EXTINF:2.00000,\n` +
 		`(.*?_seg3\.mp4)\n$`)
@@ -2189,6 +2219,232 @@ func TestMuxerDynamicParams(t *testing.T) {
 	err = init2.Unmarshal(bytes.NewReader(bu))
 	require.NoError(t, err)
 	require.Equal(t, init1, init2)
+
+	bu, _, err = doRequest(m, ma[5])
+	require.NoError(t, err)
+
+	var init3 fmp4.Init
+	err = init3.Unmarshal(bytes.NewReader(bu))
+	require.NoError(t, err)
+	require.Equal(t, testH264SPS720p, init3.Tracks[0].Codec.(*mp4codecs.H264).SPS)
+
+	// parameters that do not change the size are ignored
+	for i := range 3 {
+		err = m.WriteH264(testVideoTrack, testTime, int64(6+i)*90000, [][]byte{
+			testH264SPS720p,
+			{0x08, 0x01},                         // PPS
+			{0x65, 0x88, 0x84, 0x00, 0x33, 0xff}, // IDR
+		})
+		require.NoError(t, err)
+	}
+
+	// the first init file is deleted with the last segment that uses it
+	byts, _, err = doRequest(m, "video1_stream.m3u8")
+	require.NoError(t, err)
+	require.Contains(t, string(byts), "#EXT-X-DISCONTINUITY-SEQUENCE:1\n"+
+		"#EXT-X-MAP:URI=\""+ma[5]+"\"\n")
+	require.Equal(t, 1, strings.Count(string(byts), "#EXT-X-MAP"))
+
+	_, _, err = doRequest(m, ma[1])
+	require.Error(t, err)
+}
+
+func TestMuxerVideoSizeChangeCodecs(t *testing.T) {
+	for _, ca := range []struct {
+		name  string
+		codec codecs.Codec
+		write func(m *gohlslib.Muxer, track *gohlslib.Track, pts int64, i int) error
+	}{
+		{
+			"h265",
+			&codecs.H265{},
+			func(m *gohlslib.Muxer, track *gohlslib.Track, pts int64, i int) error {
+				return m.WriteH265(track, testTime, pts, [][]byte{
+					testH265VPS,
+					[][]byte{testH265SPS, testH265SPS360p}[i],
+					testH265PPS,
+					{0x26, 0x01, 0xaf, 0x08, 0x42, 0x23, 0x48, 0x8a, 0x43, 0xe2},
+				})
+			},
+		},
+		{
+			"av1",
+			&codecs.AV1{},
+			func(m *gohlslib.Muxer, track *gohlslib.Track, pts int64, i int) error {
+				return m.WriteAV1(track, testTime, pts, [][]byte{
+					[][]byte{testAV1SequenceHeader, testAV1SequenceHeader360p}[i],
+				})
+			},
+		},
+		{
+			"vp9",
+			&codecs.VP9{},
+			func(m *gohlslib.Muxer, track *gohlslib.Track, pts int64, i int) error {
+				return m.WriteVP9(track, testTime, pts, [][]byte{testVP9KeyFrame, testVP9KeyFrame360p}[i])
+			},
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			track := &gohlslib.Track{Codec: ca.codec, ClockRate: 90000}
+
+			m := &gohlslib.Muxer{
+				Variant: gohlslib.MuxerVariantFMP4,
+				Tracks:  []*gohlslib.Track{track},
+			}
+			err := m.Start()
+			require.NoError(t, err)
+			defer m.Close()
+
+			for i, size := range []int{0, 0, 1, 1, 1} {
+				err = ca.write(m, track, int64(i)*90000, size)
+				require.NoError(t, err)
+			}
+
+			byts, _, err := doRequest(m, "index.m3u8")
+			require.NoError(t, err)
+			require.Contains(t, string(byts), "RESOLUTION=640x360")
+
+			byts, _, err = doRequest(m, "video1_stream.m3u8")
+			require.NoError(t, err)
+			ma := regexp.MustCompile(`#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI="(.*?)"\n`).FindStringSubmatch(string(byts))
+			require.NotNil(t, ma)
+
+			byts, _, err = doRequest(m, ma[1])
+			require.NoError(t, err)
+
+			var init fmp4.Init
+			err = init.Unmarshal(bytes.NewReader(byts))
+			require.NoError(t, err)
+
+			switch codec := init.Tracks[0].Codec.(type) {
+			case *mp4codecs.H265:
+				require.Equal(t, testH265SPS360p, codec.SPS)
+			case *mp4codecs.AV1:
+				require.Equal(t, testAV1SequenceHeader360p, codec.SequenceHeader)
+			case *mp4codecs.VP9:
+				require.Equal(t, 640, codec.Width)
+				require.Equal(t, 360, codec.Height)
+			}
+		})
+	}
+}
+
+func TestMuxerVideoSizeChangeLowLatency(t *testing.T) {
+	videoTrack := &gohlslib.Track{Codec: &codecs.H264{}, ClockRate: 90000}
+
+	m := &gohlslib.Muxer{
+		Variant: gohlslib.MuxerVariantLowLatency,
+		Tracks:  []*gohlslib.Track{videoTrack, testAudioTrack},
+	}
+	err := m.Start()
+	require.NoError(t, err)
+	defer m.Close()
+
+	// the size changes after 1.5 seconds
+	for i := range 20 {
+		sps := testH264SPS
+		if i >= 15 {
+			sps = testH264SPS360p
+		}
+
+		au := [][]byte{{1}}
+		if i == 0 || i == 10 || i == 15 {
+			au = [][]byte{sps, {8}, {5}}
+		}
+
+		err = m.WriteH264(videoTrack, testTime, int64(i)*9000, au)
+		require.NoError(t, err)
+
+		err = m.WriteMPEG4Audio(testAudioTrack, testTime, int64(i)*4410, [][]byte{{1, 2, 3, 4}})
+		require.NoError(t, err)
+	}
+
+	byts, _, err := doRequest(m, "video1_stream.m3u8")
+	require.NoError(t, err)
+	require.Regexp(t, `#EXTINF:0\.50000,\n`+
+		`(.*?)_video1_seg8\.mp4\n`+
+		`#EXT-X-DISCONTINUITY\n`+
+		`#EXT-X-MAP:URI="(.*?)_video1_init1\.mp4"\n`+
+		`#EXT-X-PART:DURATION=0\.20000,URI="(.*?)",INDEPENDENT=YES\n`+
+		`#EXT-X-PART:DURATION=0\.20000,URI="(.*?)"\n`+
+		`#EXT-X-PRELOAD-HINT:(.*?)\n$`, string(byts))
+
+	// other streams must have the same discontinuities
+	byts, _, err = doRequest(m, "audio2_stream.m3u8")
+	require.NoError(t, err)
+	require.Regexp(t, `#EXTINF:0\.50000,\n`+
+		`(.*?)_audio2_seg8\.mp4\n`+
+		`#EXT-X-DISCONTINUITY\n`+
+		`#EXT-X-PART:DURATION=0\.20000,URI="(.*?)",INDEPENDENT=YES\n`+
+		`#EXT-X-PART:DURATION=0\.20000,URI="(.*?)",INDEPENDENT=YES\n`+
+		`#EXT-X-PRELOAD-HINT:(.*?)\n$`, string(byts))
+}
+
+func TestMuxerVideoSizeChangeRepeatedly(t *testing.T) {
+	for _, ca := range []string{"fmp4", "low latency"} {
+		t.Run(ca, func(t *testing.T) {
+			dir := t.TempDir()
+			track := &gohlslib.Track{Codec: &codecs.H264{}, ClockRate: 90000}
+
+			m := &gohlslib.Muxer{
+				Variant:       gohlslib.MuxerVariantFMP4,
+				Tracks:        []*gohlslib.Track{track},
+				Directory:     dir,
+				OnEncodeError: func(err error) { t.Error(err) },
+			}
+			if ca == "low latency" {
+				m.Variant = gohlslib.MuxerVariantLowLatency
+			}
+			err := m.Start()
+			require.NoError(t, err)
+			defer m.Close()
+
+			for i := range 200 {
+				err = m.WriteH264(track, testTime, int64(i)*9000, [][]byte{
+					[][]byte{testH264SPS, testH264SPS360p}[i%2],
+					{8},
+					{5},
+				})
+				require.NoError(t, err)
+
+				if i < 3 {
+					continue
+				}
+
+				byts, _, err2 := doRequest(m, "video1_stream.m3u8")
+				require.NoError(t, err2)
+				require.Contains(t, string(byts), "#EXT-X-TARGETDURATION:1\n")
+
+				if ca == "low latency" {
+					require.Contains(t, string(byts), "PART-TARGET=0.20000\n")
+				}
+			}
+
+			// segments are short, more of them are needed to fill the window
+			byts, _, err := doRequest(m, "video1_stream.m3u8")
+			require.NoError(t, err)
+			require.Equal(t, 70, strings.Count(string(byts), "#EXTINF:0.10000,\n"))
+
+			maps := regexp.MustCompile(`#EXT-X-MAP:URI="(.*?)"`).FindAllStringSubmatch(string(byts), -1)
+			require.Len(t, maps, 70)
+
+			inits := make([]string, len(maps))
+			for i, ma := range maps {
+				_, _, err = doRequest(m, ma[1])
+				require.NoError(t, err)
+				inits[i] = filepath.Join(dir, ma[1])
+			}
+
+			if ca == "fmp4" {
+				files, err2 := filepath.Glob(filepath.Join(dir, "*_init*.mp4"))
+				require.NoError(t, err2)
+
+				// the init file of the next segment is already present
+				require.Len(t, files, 71)
+				require.Subset(t, files, inits)
+			}
+		})
+	}
 }
 
 func TestMuxerInStreamParams(t *testing.T) {
@@ -2729,6 +2985,21 @@ func TestMuxerDeltaUpdate(t *testing.T) {
 
 		mapURIs = append(mapURIs, ma[1])
 		skipped[ma[2] != "0"] = struct{}{}
+
+		if ma[2] != "0" {
+			skipUntil, err3 := strconv.ParseFloat(
+				regexp.MustCompile(`CAN-SKIP-UNTIL=([0-9.]+)`).FindStringSubmatch(string(byts))[1], 64)
+			require.NoError(t, err3)
+
+			// segments within the skip boundary must not be skipped
+			var shown float64
+			for _, inf := range regexp.MustCompile(`#EXTINF:([0-9.]+),`).FindAllStringSubmatch(string(byts), -1) {
+				duration, err4 := strconv.ParseFloat(inf[1], 64)
+				require.NoError(t, err4)
+				shown += duration
+			}
+			require.GreaterOrEqual(t, shown, skipUntil)
+		}
 	}
 
 	require.Equal(t, map[bool]struct{}{false: {}, true: {}}, skipped)

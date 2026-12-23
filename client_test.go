@@ -2806,6 +2806,58 @@ func clientLifecyclePlaylist(name string) string {
 		"#EXT-X-ENDLIST\n"
 }
 
+func TestClientMultipleMaps(t *testing.T) {
+	init, segment := clientLifecycleMedia(t, false, [][]byte{{1}})
+
+	for _, ca := range []string{"segment", "parts"} {
+		t.Run(ca, func(t *testing.T) {
+			pl := "#EXTM3U\n" +
+				"#EXT-X-VERSION:10\n" +
+				"#EXT-X-TARGETDURATION:1\n" +
+				"#EXT-X-MAP:URI=\"old_init.mp4\"\n" +
+				"#EXTINF:1,\nold.mp4\n" +
+				"#EXT-X-DISCONTINUITY\n" +
+				"#EXT-X-MAP:URI=\"init.mp4\"\n"
+			if ca == "segment" {
+				pl += "#EXTINF:1,\nsegment.mp4\n#EXT-X-ENDLIST\n"
+			} else {
+				pl += "#EXT-X-PART:DURATION=0.2,URI=\"part.mp4\"\n"
+			}
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/index.m3u8":
+					_, _ = io.WriteString(w, pl)
+				case "/init.mp4":
+					_, _ = w.Write(init)
+				case "/old.mp4", "/segment.mp4":
+					_, _ = w.Write(segment)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			tracksReady := make(chan struct{})
+			c := &gohlslib.Client{
+				URI: server.URL + "/index.m3u8",
+				OnTracks: func(_ []*gohlslib.Track) error {
+					close(tracksReady)
+					return nil
+				},
+			}
+			require.NoError(t, c.Start())
+			defer c.Close()
+
+			select {
+			case <-tracksReady:
+			case <-time.After(5 * time.Second):
+				t.Fatal("init file not loaded")
+			}
+		})
+	}
+}
+
 func clientLifecycleBlockedServer(t *testing.T, primary bool) (string, <-chan struct{}, <-chan struct{}) {
 	t.Helper()
 	init, _ := clientLifecycleMedia(t, false, [][]byte{{1}})
