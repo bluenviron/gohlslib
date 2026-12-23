@@ -37,12 +37,15 @@ var casesMedia = []struct {
 			"#EXTINF:2.00000,\n" +
 			"seg1.mp4\n" +
 			"#EXT-X-DISCONTINUITY\n" +
+			"#EXT-X-MAP:URI=\"init2.mp4\"\n" +
 			"#EXT-X-PROGRAM-DATE-TIME:2014-08-25T00:00:00Z\n" +
 			"#EXT-X-BITRATE:14213213\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part1.mp4\",INDEPENDENT=YES\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part2.mp4\",BYTERANGE=456@123\n" +
 			"#EXTINF:3.00000,\n" +
 			"seg2.mp4\n" +
+			"#EXT-X-DISCONTINUITY\n" +
+			"#EXT-X-MAP:URI=\"init3.mp4\"\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part3.mp4\",INDEPENDENT=YES,GAP=YES\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part4.mp4\"\n" +
 			"#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part5.mp4\",BYTERANGE-START=43523,BYTERANGE-LENGTH=123\n" +
@@ -67,12 +70,15 @@ var casesMedia = []struct {
 			"#EXTINF:2.00000,\n" +
 			"seg1.mp4\n" +
 			"#EXT-X-DISCONTINUITY\n" +
+			"#EXT-X-MAP:URI=\"init2.mp4\"\n" +
 			"#EXT-X-PROGRAM-DATE-TIME:2014-08-25T00:00:00Z\n" +
 			"#EXT-X-BITRATE:14213213\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part1.mp4\",INDEPENDENT=YES\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part2.mp4\",BYTERANGE=456@123\n" +
 			"#EXTINF:3.00000,\n" +
 			"seg2.mp4\n" +
+			"#EXT-X-DISCONTINUITY\n" +
+			"#EXT-X-MAP:URI=\"init3.mp4\"\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part3.mp4\",INDEPENDENT=YES,GAP=YES\n" +
 			"#EXT-X-PART:DURATION=1.50000,URI=\"part4.mp4\"\n" +
 			"#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part5.mp4\",BYTERANGE-START=43523,BYTERANGE-LENGTH=123\n" +
@@ -117,6 +123,7 @@ var casesMedia = []struct {
 					Duration:      3 * time.Second,
 					URI:           "seg2.mp4",
 					Discontinuity: true,
+					Map:           &playlist.MediaMap{URI: "init2.mp4"},
 					Parts: []*playlist.MediaPart{
 						{
 							Duration:    1500 * time.Millisecond,
@@ -144,6 +151,8 @@ var casesMedia = []struct {
 					URI:      "part4.mp4",
 				},
 			},
+			PartsDiscontinuity: true,
+			PartsMap:           &playlist.MediaMap{URI: "init3.mp4"},
 			PreloadHint: &playlist.MediaPreloadHint{
 				URI:             "part5.mp4",
 				ByteRangeStart:  43523,

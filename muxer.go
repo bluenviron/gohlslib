@@ -168,6 +168,8 @@ type Muxer struct {
 	// Number of HLS segments to keep on the server.
 	// Segments allow to seek through the stream.
 	// Their number doesn't influence latency.
+	// It is exceeded when segments are shorter than SegmentMinDuration,
+	// that happens when the video size changes.
 	// It defaults to 7.
 	SegmentCount int
 	// Minimum duration of each segment.
@@ -647,14 +649,22 @@ func (m *Muxer) rotateSegmentsInner(
 	nextDTS time.Duration,
 	nextNTP time.Time,
 ) error {
-	err := m.leadingStream.rotateSegments(nextDTS, nextNTP)
+	// discontinuities must be present in all streams
+	discontinuity := false
+	for _, track := range m.leadingStream.tracks {
+		if track.nextCodec != nil {
+			discontinuity = true
+		}
+	}
+
+	err := m.leadingStream.rotateSegments(nextDTS, nextNTP, discontinuity)
 	if err != nil {
 		return err
 	}
 
 	for _, stream := range m.streams {
 		if !stream.isLeading {
-			err = stream.rotateSegments(nextDTS, nextNTP)
+			err = stream.rotateSegments(nextDTS, nextNTP, discontinuity)
 			if err != nil {
 				return err
 			}

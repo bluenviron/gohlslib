@@ -84,6 +84,13 @@ type Media struct {
 	// EXT-X-PART
 	Parts []*MediaPart
 
+	// EXT-X-DISCONTINUITY of the segment that Parts belong to
+	PartsDiscontinuity bool
+
+	// EXT-X-MAP of the segment that Parts belong to
+	// present only when it differs from the one of the last segment
+	PartsMap *MediaMap
+
 	// EXT-X-PRELOAD-HINT
 	PreloadHint *MediaPreloadHint
 
@@ -207,10 +214,16 @@ func (m *Media) Unmarshal(buf []byte) error {
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
 			line = line[len("#EXT-X-MAP:"):]
 
-			m.Map = &MediaMap{}
-			err = m.Map.unmarshal(line)
+			ma := &MediaMap{}
+			err = ma.unmarshal(line)
 			if err != nil {
 				return err
+			}
+
+			if m.Map == nil && len(m.Segments) == 0 {
+				m.Map = ma
+			} else {
+				curSegment.Map = ma
 			}
 
 		case strings.HasPrefix(line, "#EXT-X-KEY:"):
@@ -349,6 +362,8 @@ func (m *Media) Unmarshal(buf []byte) error {
 	}
 
 	m.Parts = curSegment.Parts
+	m.PartsDiscontinuity = curSegment.Discontinuity
+	m.PartsMap = curSegment.Map
 
 	if m.TargetDuration == 0 {
 		return fmt.Errorf("TARGETDURATION not set")
@@ -420,6 +435,14 @@ func (m Media) Marshal() ([]byte, error) {
 		}
 
 		ret.WriteString(seg.marshal())
+	}
+
+	if m.PartsDiscontinuity {
+		ret.WriteString("#EXT-X-DISCONTINUITY\n")
+	}
+
+	if m.PartsMap != nil {
+		ret.WriteString(m.PartsMap.marshal())
 	}
 
 	for _, part := range m.Parts {

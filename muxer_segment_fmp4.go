@@ -14,6 +14,8 @@ type muxerSegmentFMP4 struct {
 	id             uint64
 	startNTP       time.Time
 	startDTS       time.Duration
+	discontinuity  bool
+	initPath       string
 
 	path    string
 	storage storage.File
