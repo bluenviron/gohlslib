@@ -1043,11 +1043,11 @@ func TestMuxerCodecs(t *testing.T) {
 			case "vp9":
 				codecStr = "vp09.00.10.08"
 			case "opus":
-				codecStr = "opus"
+				codecStr = "Opus"
 			case "mpeg4_audio":
 				codecStr = "mp4a.40.2"
 			case "flac":
-				codecStr = "flac"
+				codecStr = "fLaC"
 			}
 
 			byts, _, err := doRequest(m, "index.m3u8")

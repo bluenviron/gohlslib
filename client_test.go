@@ -1576,6 +1576,53 @@ func TestClientCodecs(t *testing.T) {
 	}
 }
 
+func TestClientOpusCodecCase(t *testing.T) {
+	for _, codec := range []string{"opus", "Opus"} {
+		t.Run(codec, func(t *testing.T) {
+			variantRequested := make(chan struct{})
+
+			httpServ := &http.Server{
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/index.m3u8" {
+						w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
+						w.Write([]byte("#EXTM3U\n" +
+							"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"avc1.640015," + codec + "\"\n" +
+							"stream.m3u8\n"))
+						return
+					}
+
+					if r.URL.Path == "/stream.m3u8" {
+						close(variantRequested)
+					}
+					w.WriteHeader(http.StatusNotFound)
+				}),
+			}
+
+			ln, err := net.Listen("tcp", "localhost:5780")
+			require.NoError(t, err)
+
+			go httpServ.Serve(ln)
+			defer httpServ.Shutdown(context.Background())
+
+			tr := &http.Transport{}
+			defer tr.CloseIdleConnections()
+
+			c := &gohlslib.Client{
+				URI:        "http://localhost:5780/index.m3u8",
+				HTTPClient: &http.Client{Transport: tr},
+			}
+
+			err = c.Start()
+			require.NoError(t, err)
+			defer c.Close()
+
+			err = c.Wait2()
+			require.EqualError(t, err, "bad status code: 404")
+			<-variantRequested
+		})
+	}
+}
+
 func TestClientKLVMPEGTS(t *testing.T) {
 	httpServ := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
