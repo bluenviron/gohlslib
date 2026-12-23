@@ -69,12 +69,12 @@ func TestMarshal(t *testing.T) {
 		{
 			"opus",
 			&codecs.Opus{},
-			"opus",
+			"Opus",
 		},
 		{
 			"flac",
 			&codecs.FLAC{},
-			"flac",
+			"fLaC",
 		},
 		{
 			"mpeg-4 audio",

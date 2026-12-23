@@ -39,7 +39,7 @@ func checkSupport(codecs []string) bool {
 			!strings.HasPrefix(codec, "hvc1.") &&
 			!strings.HasPrefix(codec, "hev1.") &&
 			!strings.HasPrefix(codec, "mp4a.") &&
-			codec != "opus" {
+			!strings.EqualFold(codec, "opus") {
 			return false
 		}
 	}
