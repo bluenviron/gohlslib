@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -753,9 +755,6 @@ func (m *Muxer) handleMultivariantPlaylist(w http.ResponseWriter, r *http.Reques
 }
 
 func (m *Muxer) generateMultivariantPlaylist(rawQuery string) ([]byte, error) {
-	// TODO: consider segments in all streams
-	maxBandwidth, averageBandwidth := bandwidth(m.streams[0].segments)
-
 	pl := &playlist.Multivariant{
 		Version: func() int {
 			if m.Variant == MuxerVariantMPEGTS {
@@ -764,18 +763,109 @@ func (m *Muxer) generateMultivariantPlaylist(rawQuery string) ([]byte, error) {
 			return 10
 		}(),
 		IndependentSegments: true,
-		Variants: []*playlist.MultivariantVariant{{
-			Bandwidth:        maxBandwidth,
-			AverageBandwidth: &averageBandwidth,
-		}},
 	}
 
-	for _, stream := range m.streams {
-		err := stream.populateMultivariantPlaylist(pl, rawQuery)
-		if err != nil {
-			return nil, err
+	// the stream that is not an alternative rendition, if any. It is part of every variant.
+	var sharedStream *muxerStream
+	if !m.leadingStream.isRendition {
+		sharedStream = m.leadingStream
+	}
+
+	groups := m.audioRenditionGroups()
+
+	// corresponding renditions of different groups must have the same attributes.
+	defaultIndex := 0
+	for _, group := range groups {
+		if i := slices.IndexFunc(group, func(s *muxerStream) bool { return s.isDefault }); i >= 0 {
+			defaultIndex = i
+		}
+	}
+
+	if len(groups) == 0 {
+		groups = [][]*muxerStream{nil}
+	}
+
+	for i, group := range groups {
+		groupID := "audio"
+		if i > 0 {
+			groupID += strconv.Itoa(i + 1)
+		}
+
+		// the stream the variant URI points to.
+		mainStream := sharedStream
+		if mainStream == nil {
+			mainStream = group[0]
+		}
+
+		// TODO: consider segments in all streams
+		maxBandwidth, averageBandwidth := bandwidth(mainStream.segments)
+
+		mv := &playlist.MultivariantVariant{
+			Bandwidth:        maxBandwidth,
+			AverageBandwidth: &averageBandwidth,
+		}
+		pl.Variants = append(pl.Variants, mv)
+
+		for _, stream := range m.streams {
+			j := slices.Index(group, stream)
+			if stream.isRendition && j < 0 {
+				continue
+			}
+
+			var name string
+			if j >= 0 {
+				name = groups[0][j].name
+			}
+
+			err := stream.populateMultivariantPlaylist(
+				pl, mv, rawQuery, stream == mainStream, groupID, name, j == defaultIndex)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	return pl.Marshal()
+}
+
+// audioRenditionGroups returns one group per audio codec, so players can pick a supported one.
+// If codecs don't provide the same renditions, all of them are returned in a single group.
+func (m *Muxer) audioRenditionGroups() [][]*muxerStream {
+	var all []*muxerStream
+	var types []reflect.Type
+	var groups [][]*muxerStream
+
+	for _, stream := range m.streams {
+		if !stream.isRendition {
+			continue
+		}
+
+		all = append(all, stream)
+		typ := reflect.TypeOf(stream.tracks[0].Codec)
+
+		i := slices.Index(types, typ)
+		if i < 0 {
+			i = len(types)
+			types = append(types, typ)
+			groups = append(groups, nil)
+		}
+
+		groups[i] = append(groups[i], stream)
+	}
+
+	if len(all) == 0 {
+		return nil
+	}
+
+	sameRendition := func(a, b *muxerStream) bool {
+		return a.language == b.language && a.tracks[0].Name == b.tracks[0].Name
+	}
+
+	for _, group := range groups[1:] {
+		if !slices.EqualFunc(groups[0], group, sameRendition) {
+			return [][]*muxerStream{all}
+		}
+	}
+
+	return groups
 }
