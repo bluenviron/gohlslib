@@ -169,12 +169,17 @@ func (s *muxerStream) close() {
 	}
 }
 
+// populateMultivariantPlaylist adds the stream to a variant. isMain tells whether
+// the variant URI points to this stream; groupID, name and isDefault are for renditions only.
 func (s *muxerStream) populateMultivariantPlaylist(
 	pl *playlist.Multivariant,
+	mv *playlist.MultivariantVariant,
 	rawQuery string,
+	isMain bool,
+	groupID string,
+	name string,
+	isDefault bool,
 ) error {
-	mv := pl.Variants[0]
-
 	for _, track := range s.tracks {
 		codec := codecparams.Marshal(track.Codec)
 		if codec != "" && !slices.Contains(mv.Codecs, codec) {
@@ -233,20 +238,20 @@ func (s *muxerStream) populateMultivariantPlaylist(
 		uri += "?" + rawQuery
 	}
 
-	if s.isLeading {
+	if isMain {
 		mv.URI = uri
 	}
 
 	if s.isRendition {
-		mv.Audio = "audio"
+		mv.Audio = groupID
 
 		r := &playlist.MultivariantRendition{
 			Type:       playlist.MultivariantRenditionTypeAudio,
-			GroupID:    "audio",
-			Name:       s.name,
+			GroupID:    groupID,
+			Name:       name,
 			Language:   s.language,
 			Autoselect: true,
-			Default:    s.isDefault,
+			Default:    isDefault,
 		}
 
 		// draft-pantos-hls-rfc8216bis:
@@ -254,7 +259,7 @@ func (s *muxerStream) populateMultivariantPlaylist(
 		// indicates that the media data for this Rendition is included in the
 		// Media Playlist of any EXT-X-STREAM-INF tag referencing this EXT-
 		// X-MEDIA tag.
-		if !s.isLeading {
+		if !isMain {
 			r.URI = &uri
 		}
 
