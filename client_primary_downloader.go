@@ -35,11 +35,14 @@ func clientAbsoluteURL(base *url.URL, relative string) (*url.URL, error) {
 
 func checkSupport(codecs []string) bool {
 	for _, codec := range codecs {
-		if !strings.HasPrefix(codec, "avc1.") &&
+		if !strings.HasPrefix(codec, "av01.") &&
+			!strings.HasPrefix(codec, "vp09.") &&
+			!strings.HasPrefix(codec, "avc1.") &&
 			!strings.HasPrefix(codec, "hvc1.") &&
 			!strings.HasPrefix(codec, "hev1.") &&
 			!strings.HasPrefix(codec, "mp4a.") &&
-			strings.ToLower(codec) != "opus" {
+			strings.ToLower(codec) != "opus" &&
+			strings.ToLower(codec) != "flac" {
 			return false
 		}
 	}

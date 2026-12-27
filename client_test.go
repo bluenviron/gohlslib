@@ -1576,43 +1576,40 @@ func TestClientCodecs(t *testing.T) {
 	}
 }
 
-func TestClientOpusCodecCase(t *testing.T) {
-	for _, codec := range []string{"opus", "Opus"} {
+func TestClientMultivariantCodecs(t *testing.T) {
+	for _, codec := range []string{
+		"av01.0.08M.08.0.110.01.01.01.0",
+		"vp09.00.10.08",
+		"opus",
+		"Opus",
+		"flac",
+		"fLaC",
+	} {
 		t.Run(codec, func(t *testing.T) {
 			variantRequested := make(chan struct{})
 
-			httpServ := &http.Server{
-				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.Path == "/index.m3u8" {
-						w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
-						w.Write([]byte("#EXTM3U\n" +
-							"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"avc1.640015," + codec + "\"\n" +
-							"stream.m3u8\n"))
-						return
-					}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/index.m3u8" {
+					w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
+					w.Write([]byte("#EXTM3U\n" +
+						"#EXT-X-STREAM-INF:BANDWIDTH=7680000,CODECS=\"" + codec + "\"\n" +
+						"stream.m3u8\n"))
+					return
+				}
 
-					if r.URL.Path == "/stream.m3u8" {
-						close(variantRequested)
-					}
-					w.WriteHeader(http.StatusNotFound)
-				}),
-			}
-
-			ln, err := net.Listen("tcp", "localhost:5780")
-			require.NoError(t, err)
-
-			go httpServ.Serve(ln)
-			defer httpServ.Shutdown(context.Background())
-
-			tr := &http.Transport{}
-			defer tr.CloseIdleConnections()
+				if r.URL.Path == "/stream.m3u8" {
+					close(variantRequested)
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer server.Close()
 
 			c := &gohlslib.Client{
-				URI:        "http://localhost:5780/index.m3u8",
-				HTTPClient: &http.Client{Transport: tr},
+				URI:        server.URL + "/index.m3u8",
+				HTTPClient: server.Client(),
 			}
 
-			err = c.Start()
+			err := c.Start()
 			require.NoError(t, err)
 			defer c.Close()
 
