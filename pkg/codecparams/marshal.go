@@ -177,10 +177,10 @@ func Marshal(codec codecs.Codec) string {
 		}
 
 	case *codecs.Opus:
-		return "opus"
+		return "Opus"
 
 	case *codecs.FLAC:
-		return "flac"
+		return "fLaC"
 
 	case *codecs.MPEG4Audio:
 		// https://developer.mozilla.org/en-US/docs/Web/Media/Formats/codecs_parameter
