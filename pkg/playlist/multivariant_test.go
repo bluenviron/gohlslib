@@ -901,6 +901,53 @@ gear4/prog_index.m3u8
 	require.Equal(t, dec, m)
 }
 
+func TestMultivariantUnmarshalStart(t *testing.T) {
+	for _, ca := range []struct {
+		name       string
+		attributes string
+		timeOffset time.Duration
+		err        string
+	}{
+		{
+			"zero",
+			"TIME-OFFSET=0,PRECISE=YES",
+			0,
+			"",
+		},
+		{
+			"negative",
+			"TIME-OFFSET=-12.5",
+			-12500 * time.Millisecond,
+			"",
+		},
+		{
+			"missing",
+			"PRECISE=YES",
+			0,
+			"TIME-OFFSET missing",
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			enc := "#EXTM3U\n" +
+				"#EXT-X-VERSION:6\n" +
+				"#EXT-X-START:" + ca.attributes + "\n" +
+				"#EXT-X-STREAM-INF:BANDWIDTH=155000\n" +
+				"stream.m3u8\n"
+
+			var m playlist.Multivariant
+			err := m.Unmarshal([]byte(enc))
+
+			if ca.err != "" {
+				require.EqualError(t, err, ca.err)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, &playlist.MultivariantStart{TimeOffset: ca.timeOffset}, m.Start)
+		})
+	}
+}
+
 func TestMultivariantMarshal(t *testing.T) {
 	for _, ca := range casesMultivariant {
 		t.Run(ca.name, func(t *testing.T) {
