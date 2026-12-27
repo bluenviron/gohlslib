@@ -2494,6 +2494,127 @@ func TestClientByteRange(t *testing.T) {
 	<-videoRecv
 }
 
+func TestClientPreloadHintByteRange(t *testing.T) {
+	writePart := func(dts uint64, payload [][]byte) []byte {
+		var buf bytes.Buffer
+		err := mp4ToWriter(&fmp4.Part{
+			Tracks: []*fmp4.PartTrack{{
+				ID:       1,
+				BaseTime: dts,
+				Samples: []*fmp4.Sample{{
+					Duration: 9000,
+					Payload:  mustMarshalAVCC(payload),
+				}},
+			}},
+		}, &buf)
+		require.NoError(t, err)
+
+		return buf.Bytes()
+	}
+
+	part1 := writePart(90000, [][]byte{
+		{7, 1, 2, 3}, // SPS
+		{8},          // PPS
+		{5},          // IDR
+	})
+	part2 := writePart(99000, [][]byte{{1}})
+	segment := append(append([]byte{}, part1...), part2...)
+
+	playlistCount := 0
+	segmentCount := 0
+	dtsRecv := make(chan int64, 10)
+
+	httpServ := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/index.m3u8":
+				pl := "#EXTM3U\n" +
+					"#EXT-X-VERSION:9\n" +
+					"#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=0.3\n" +
+					"#EXT-X-PART-INF:PART-TARGET=0.1\n" +
+					"#EXT-X-TARGETDURATION:2\n" +
+					"#EXT-X-MEDIA-SEQUENCE:20\n" +
+					"#EXT-X-MAP:URI=\"init.mp4\"\n" +
+					"#EXTINF:2,\n" +
+					"segment1.mp4\n"
+
+				if playlistCount == 0 {
+					pl += "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"segment2.mp4\"\n"
+				} else {
+					pl += "#EXT-X-PART:DURATION=0.1,URI=\"segment2.mp4\",BYTERANGE=\"" +
+						strconv.Itoa(len(part1)) + "@0\"\n" +
+						"#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"segment2.mp4\",BYTERANGE-START=" +
+						strconv.Itoa(len(part1)) + "\n"
+				}
+				playlistCount++
+
+				w.Header().Set("Content-Type", `application/vnd.apple.mpegurl`)
+				w.Write([]byte(pl))
+
+			case r.Method == http.MethodGet && r.URL.Path == "/init.mp4":
+				w.Header().Set("Content-Type", `video/mp4`)
+				err := mp4ToWriter(&fmp4.Init{
+					Tracks: []*fmp4.InitTrack{{
+						ID:        1,
+						TimeScale: 90000,
+						Codec: &mp4codecs.H264{
+							SPS: testH264SPS,
+							PPS: testH264PPS,
+						},
+					}},
+				}, w)
+				require.NoError(t, err)
+
+			case r.Method == http.MethodGet && r.URL.Path == "/segment2.mp4":
+				segmentCount++
+
+				switch segmentCount {
+				case 1:
+					w.Header().Set("Content-Type", `video/mp4`)
+					w.Write(part1)
+
+				case 2:
+					w.Header().Set("Content-Type", `video/mp4`)
+					http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(segment))
+
+				default:
+					<-r.Context().Done()
+				}
+			}
+		}),
+	}
+
+	ln, err := net.Listen("tcp", "localhost:5780")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	go httpServ.Serve(ln)
+	defer httpServ.Shutdown(context.Background())
+
+	tr := &http.Transport{}
+	defer tr.CloseIdleConnections()
+
+	var c *gohlslib.Client
+	c = &gohlslib.Client{
+		URI:        "http://localhost:5780/index.m3u8",
+		HTTPClient: &http.Client{Transport: tr},
+		OnTracks: func(tracks []*gohlslib.Track) error {
+			c.OnDataH26x(tracks[0], func(_ int64, dts int64, _ [][]byte) {
+				dtsRecv <- dts
+			})
+
+			return nil
+		},
+	}
+
+	err = c.Start()
+	require.NoError(t, err)
+	defer c.Close()
+
+	require.Equal(t, int64(0), <-dtsRecv)
+	require.Equal(t, int64(9000), <-dtsRecv)
+}
+
 func TestClientCookie(t *testing.T) {
 	segmentOk := make(chan struct{})
 
