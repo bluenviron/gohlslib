@@ -6,6 +6,8 @@ import (
 
 // MPEG4Audio is a MPEG-4 Audio codec.
 type MPEG4Audio struct {
+	// Audio configuration. Its sample rate is positive when read by the HLS client.
+	// A ChannelConfig of 0 is valid and indicates a Program Config Element.
 	Config mpeg4audio.AudioSpecificConfig
 }
 

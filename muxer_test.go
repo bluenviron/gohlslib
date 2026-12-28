@@ -1097,9 +1097,8 @@ func TestMuxerCodecs(t *testing.T) {
 					ChromaSubsampling: 1,
 				}, init.Tracks[0].Codec)
 			case "opus":
-				require.Equal(t, &mp4codecs.Opus{
-					ChannelCount: 2,
-				}, init.Tracks[0].Codec)
+				require.IsType(t, &mp4codecs.Opus{}, init.Tracks[0].Codec)
+				require.Equal(t, 2, init.Tracks[0].Codec.(*mp4codecs.Opus).ChannelCount)
 			case "mpeg4_audio":
 				require.Equal(t, &mp4codecs.MPEG4Audio{
 					Config: testAACConfig,

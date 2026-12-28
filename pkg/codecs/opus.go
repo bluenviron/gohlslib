@@ -2,6 +2,7 @@ package codecs
 
 // Opus is a Opus codec.
 type Opus struct {
+	// Number of output channels, in [1, 255] when read by the HLS client.
 	ChannelCount int
 }
 
