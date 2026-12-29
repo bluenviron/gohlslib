@@ -686,8 +686,6 @@ func (s *muxerStream) rotateParts(
 	nextDTS time.Duration,
 	createNew bool,
 ) error {
-	s.nextPartID++
-
 	part := s.nextPart
 	s.nextPart = nil
 
@@ -695,6 +693,8 @@ func (s *muxerStream) rotateParts(
 	if err != nil {
 		return err
 	}
+
+	s.nextPartID++
 
 	if s.variant == MuxerVariantLowLatency {
 		part.segment.parts = append(part.segment.parts, part)
