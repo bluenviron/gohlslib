@@ -3172,3 +3172,126 @@ func TestClientLifecycleErrorBeforeTracks(t *testing.T) {
 		})
 	}
 }
+
+func TestClientFMP4CodecParameters(t *testing.T) {
+	vp9 := &mp4codecs.VP9{Width: 1920, Height: 1080, BitDepth: 8}
+
+	for _, ca := range []struct {
+		name     string
+		codec    mp4codecs.Codec
+		editInit func(*testing.T, []byte)
+		err      string
+	}{
+		{
+			name:  "VP9 valid zeros",
+			codec: vp9,
+		},
+		{
+			name:  "VP9 invalid profile",
+			codec: vp9,
+			editInit: func(t *testing.T, data []byte) {
+				pos := bytes.Index(data, []byte("vpcC"))
+				require.GreaterOrEqual(t, pos, 0)
+				data[pos+8] = 4 // Profile follows the four-byte version and flags.
+			},
+			err: "invalid VP9 profile: 4",
+		},
+		{
+			name:  "VP9 invalid bit depth",
+			codec: vp9,
+			editInit: func(t *testing.T, data []byte) {
+				pos := bytes.Index(data, []byte("vpcC"))
+				require.GreaterOrEqual(t, pos, 0)
+				data[pos+10] &= 0x0F // Bit depth occupies the high four bits after profile and level.
+			},
+			err: "invalid VP9 bit depth: 0",
+		},
+		{
+			name:  "VP9 invalid chroma subsampling",
+			codec: vp9,
+			editInit: func(t *testing.T, data []byte) {
+				pos := bytes.Index(data, []byte("vpcC"))
+				require.GreaterOrEqual(t, pos, 0)
+				data[pos+10] = data[pos+10]&^0x0E | 4<<1 // Chroma subsampling is in bits 3–1.
+			},
+			err: "invalid VP9 chroma subsampling: 4",
+		},
+		{
+			name:  "Opus zero channel count",
+			codec: &mp4codecs.Opus{ChannelCount: 1},
+			editInit: func(t *testing.T, data []byte) {
+				pos := bytes.Index(data, []byte("dOps"))
+				require.GreaterOrEqual(t, pos, 0)
+				data[pos+5] = 0 // Output channel count follows the one-byte version.
+			},
+			err: "invalid Opus output channel count: 0",
+		},
+		{
+			name: "FLAC invalid bit depth",
+			codec: &mp4codecs.FLAC{StreamInfo: &flac.StreamInfo{
+				MinBlockSize: 4096, MaxBlockSize: 4096, SampleRate: 48000, ChannelCount: 2, BitDepth: 16,
+			}},
+			editInit: func(t *testing.T, data []byte) {
+				pos := bytes.Index(data, []byte("dfLa"))
+				require.GreaterOrEqual(t, pos, 0)
+				pos += 4 + 4 + 4 // Box type, version and flags, and STREAMINFO block header.
+				// Set bit depth minus one to 2. Its top bit in byte 12 is already zero.
+				data[pos+13] = data[pos+13]&0x0F | 2<<4
+			},
+			err: "invalid FLAC bit depth: 3",
+		},
+		{
+			name:  "unsupported codec",
+			codec: &mp4codecs.AC3{SampleRate: 48000, ChannelCount: 2, Bsid: 8, Acmod: 2},
+			err:   "unsupported fMP4 codec: *codecs.AC3",
+		},
+	} {
+		t.Run(ca.name, func(t *testing.T) {
+			var initFile seekablebuffer.Buffer
+			require.NoError(t, (&fmp4.Init{Tracks: []*fmp4.InitTrack{{
+				ID: 1, TimeScale: 90000, Codec: ca.codec,
+			}}}).Marshal(&initFile))
+			if ca.editInit != nil {
+				ca.editInit(t, initFile.Bytes())
+			}
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/index.m3u8":
+					_, _ = io.WriteString(w, clientLifecyclePlaylist("segment"))
+				case "/segment_init.mp4":
+					w.Write(initFile.Bytes())
+				case "/segment.mp4":
+					<-r.Context().Done()
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+
+			tracksReceived := errors.New("tracks received")
+			var tracks []*gohlslib.Track
+			c := &gohlslib.Client{
+				URI: server.URL + "/index.m3u8",
+				OnTracks: func(found []*gohlslib.Track) error {
+					tracks = found
+					return tracksReceived
+				},
+			}
+			require.NoError(t, c.Start())
+			t.Cleanup(func() { clientLifecycleClose(t, c) })
+
+			err := clientLifecycleReceive(t, clientLifecycleWait(c), "track discovery")
+			if ca.err != "" {
+				require.ErrorContains(t, err, ca.err)
+				require.Nil(t, tracks)
+			} else {
+				require.ErrorIs(t, err, tracksReceived)
+				require.Equal(t, []*gohlslib.Track{{
+					Codec:     &codecs.VP9{Width: 1920, Height: 1080, BitDepth: 8},
+					ClockRate: 90000,
+				}}, tracks)
+			}
+		})
+	}
+}

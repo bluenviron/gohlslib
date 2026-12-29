@@ -6,7 +6,7 @@ import (
 
 // Track is a HLS track.
 type Track struct {
-	// Codec
+	// Codec of the track. It is never nil for tracks reported by the Client.
 	Codec codecs.Codec
 
 	// Clock rate

@@ -2,7 +2,8 @@ package codecs
 
 // KLV is a KLV codec.
 type KLV struct {
-	// whether the KLV stream is synchronous (has its own PES timestamps)
+	// Whether the KLV stream is synchronous (has its own PES timestamps).
+	// The HLS client reports false for asynchronous streams.
 	Synchronous bool
 }
 

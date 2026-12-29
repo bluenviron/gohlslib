@@ -65,8 +65,7 @@ func (p *clientStreamProcessorFMP4) initialize() {
 }
 
 func (p *clientStreamProcessorFMP4) run(errGroupCtx context.Context) error {
-	err := p.init.Unmarshal(bytes.NewReader(p.initFile))
-	if err != nil {
+	if err := p.init.Unmarshal(bytes.NewReader(p.initFile)); err != nil {
 		return err
 	}
 
@@ -79,8 +78,13 @@ func (p *clientStreamProcessorFMP4) run(errGroupCtx context.Context) error {
 	tracks := make([]*Track, len(p.init.Tracks))
 
 	for i, track := range p.init.Tracks {
+		codec, err := fromFMP4(track.Codec)
+		if err != nil {
+			return fmt.Errorf("track %d: %w", track.ID, err)
+		}
+
 		tracks[i] = &Track{
-			Codec:     fromFMP4(track.Codec),
+			Codec:     codec,
 			ClockRate: int(track.TimeScale),
 			Name: func() string {
 				if !p.isLeading {
@@ -126,8 +130,7 @@ func (p *clientStreamProcessorFMP4) run(errGroupCtx context.Context) error {
 			return fmt.Errorf("terminated")
 		}
 
-		err = p.processSegment(errGroupCtx, seg)
-		if err != nil {
+		if err := p.processSegment(errGroupCtx, seg); err != nil {
 			return err
 		}
 	}
