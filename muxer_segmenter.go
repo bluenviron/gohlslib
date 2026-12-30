@@ -153,11 +153,9 @@ func (s *muxerSegmenter) writeVP9(
 	}
 
 	codec := track.Codec.(*codecs.VP9)
-	randomAccess := false
+	randomAccess := h.IsRandomAccess()
 
-	if !h.NonKeyFrame {
-		randomAccess = true
-
+	if randomAccess {
 		if !track.stream.initFilePresent {
 			if v := h.Width(); v != codec.Width {
 				codec.Width = v
