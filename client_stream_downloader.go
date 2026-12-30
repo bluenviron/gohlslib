@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -49,6 +50,20 @@ func segmentByteRangeStart(segments []*playlist.MediaSegment, pos int) uint64 {
 	}
 
 	return start
+}
+
+func lastMap(pl *playlist.Media) *playlist.MediaMap {
+	if pl.PartsMap != nil {
+		return pl.PartsMap
+	}
+
+	for _, seg := range slices.Backward(pl.Segments) {
+		if seg.Map != nil {
+			return seg.Map
+		}
+	}
+
+	return pl.Map
 }
 
 func dateTimeOfPreloadHint(pl *playlist.Media) *time.Time {
@@ -119,12 +134,12 @@ func (d *clientStreamDownloader) run(errGroupCtx context.Context) error {
 	d.segmentQueue = &clientSegmentQueue{}
 	d.segmentQueue.initialize()
 
-	if d.firstPlaylist.Map != nil && d.firstPlaylist.Map.URI != "" {
+	if ma := lastMap(d.firstPlaylist); ma != nil && ma.URI != "" {
 		initFile, err := d.downloadSegment(
 			errGroupCtx,
-			d.firstPlaylist.Map.URI,
-			d.firstPlaylist.Map.ByteRangeStart,
-			d.firstPlaylist.Map.ByteRangeLength)
+			ma.URI,
+			ma.ByteRangeStart,
+			ma.ByteRangeLength)
 		if err != nil {
 			return err
 		}

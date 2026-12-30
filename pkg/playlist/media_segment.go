@@ -23,6 +23,10 @@ type MediaSegment struct {
 	// EXT-X-DISCONTINUITY
 	Discontinuity bool
 
+	// EXT-X-MAP
+	// present only when it differs from the one of the previous segment
+	Map *MediaMap
+
 	// EXT-X-GAP
 	Gap bool
 
@@ -56,6 +60,10 @@ func (s MediaSegment) marshal() string {
 
 	if s.Discontinuity {
 		ret.WriteString("#EXT-X-DISCONTINUITY\n")
+	}
+
+	if s.Map != nil {
+		ret.WriteString(s.Map.marshal())
 	}
 
 	if s.Gap {

@@ -5,6 +5,8 @@ import (
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h265"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/fmp4"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mpegts"
+
+	"github.com/bluenviron/gohlslib/v2/pkg/codecs"
 )
 
 type muxerTrack struct {
@@ -13,6 +15,7 @@ type muxerTrack struct {
 	stream    *muxerStream
 	isLeading bool
 
+	nextCodec                 codecs.Codec // fmp4 only, codec of the next segment, when the video size has changed
 	firstRandomAccessReceived bool
 	h264DTSExtractor          *h264.DTSExtractor
 	h265DTSExtractor          *h265.DTSExtractor

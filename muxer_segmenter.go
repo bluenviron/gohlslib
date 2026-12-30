@@ -1,8 +1,8 @@
 package gohlslib
 
 import (
-	"bytes"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/av1"
@@ -34,6 +34,69 @@ func durationToTimestamp(d time.Duration, clockRate int) int64 {
 
 func timestampToDuration(d int64, clockRate int) time.Duration {
 	return multiplyAndDivide2(time.Duration(d), time.Second, time.Duration(clockRate))
+}
+
+func videoSize(codec codecs.Codec) (int, int, bool) {
+	switch codec := codec.(type) {
+	case *codecs.AV1:
+		var sh av1.SequenceHeader
+		err := sh.Unmarshal(codec.SequenceHeader)
+		if err != nil {
+			return 0, 0, false
+		}
+		return sh.Width(), sh.Height(), true
+
+	case *codecs.VP9:
+		return codec.Width, codec.Height, true
+
+	case *codecs.H265:
+		var sps h265.SPS
+		err := sps.Unmarshal(codec.SPS)
+		if err != nil {
+			return 0, 0, false
+		}
+		return sps.Width(), sps.Height(), true
+
+	case *codecs.H264:
+		var sps h264.SPS
+		err := sps.Unmarshal(codec.SPS)
+		if err != nil {
+			return 0, 0, false
+		}
+		return sps.Width(), sps.Height(), true
+	}
+
+	return 0, 0, false
+}
+
+func videoSizeChanged(prev codecs.Codec, next codecs.Codec) bool {
+	prevWidth, prevHeight, ok := videoSize(prev)
+	if !ok {
+		return false
+	}
+
+	nextWidth, nextHeight, ok := videoSize(next)
+	if !ok {
+		return false
+	}
+
+	return prevWidth != nextWidth || prevHeight != nextHeight
+}
+
+func copyCodec(dest codecs.Codec, src codecs.Codec) {
+	switch dest := dest.(type) {
+	case *codecs.AV1:
+		*dest = *src.(*codecs.AV1)
+
+	case *codecs.VP9:
+		*dest = *src.(*codecs.VP9)
+
+	case *codecs.H265:
+		*dest = *src.(*codecs.H265)
+
+	case *codecs.H264:
+		*dest = *src.(*codecs.H264)
+	}
 }
 
 func partDurationIsCompatible(partDuration time.Duration, sampleDuration time.Duration) bool {
@@ -101,13 +164,31 @@ func (s *muxerSegmenter) initialize() {
 	}
 }
 
+// updateCodec stores in-stream parameters.
+// Once the init file is present, parameters are ignored unless the video size changes.
+// In this case, they are applied when switching to the next segment.
+func (s *muxerSegmenter) updateCodec(track *muxerTrack, codec codecs.Codec) {
+	track.nextCodec = nil
+
+	if reflect.DeepEqual(track.Codec, codec) {
+		return
+	}
+
+	switch {
+	case track.fmp4NextSample != nil && videoSizeChanged(track.Codec, codec):
+		track.nextCodec = codec
+
+	case !track.stream.initFilePresent:
+		copyCodec(track.Codec, codec)
+	}
+}
+
 func (s *muxerSegmenter) writeAV1(
 	track *muxerTrack,
 	ntp time.Time,
 	pts int64,
 	tu [][]byte,
 ) error {
-	codec := track.Codec.(*codecs.AV1)
 	randomAccess := false
 
 	for _, obu := range tu {
@@ -115,10 +196,7 @@ func (s *muxerSegmenter) writeAV1(
 
 		if typ == av1.OBUTypeSequenceHeader {
 			randomAccess = true
-
-			if !track.stream.initFilePresent && !bytes.Equal(codec.SequenceHeader, obu) {
-				codec.SequenceHeader = obu
-			}
+			s.updateCodec(track, &codecs.AV1{SequenceHeader: obu})
 		}
 	}
 
@@ -152,32 +230,18 @@ func (s *muxerSegmenter) writeVP9(
 		return err
 	}
 
-	codec := track.Codec.(*codecs.VP9)
 	randomAccess := false
 
 	if !h.NonKeyFrame {
 		randomAccess = true
-
-		if !track.stream.initFilePresent {
-			if v := h.Width(); v != codec.Width {
-				codec.Width = v
-			}
-			if v := h.Height(); v != codec.Height {
-				codec.Height = v
-			}
-			if h.Profile != codec.Profile {
-				codec.Profile = h.Profile
-			}
-			if h.ColorConfig.BitDepth != codec.BitDepth {
-				codec.BitDepth = h.ColorConfig.BitDepth
-			}
-			if v := h.ChromaSubsampling(); v != codec.ChromaSubsampling {
-				codec.ChromaSubsampling = v
-			}
-			if h.ColorConfig.ColorRange != codec.ColorRange {
-				codec.ColorRange = h.ColorConfig.ColorRange
-			}
-		}
+		s.updateCodec(track, &codecs.VP9{
+			Width:             h.Width(),
+			Height:            h.Height(),
+			Profile:           h.Profile,
+			BitDepth:          h.ColorConfig.BitDepth,
+			ChromaSubsampling: h.ChromaSubsampling(),
+			ColorRange:        h.ColorConfig.ColorRange,
+		})
 	}
 
 	// skip samples silently until we find one with a random access point
@@ -207,7 +271,11 @@ func (s *muxerSegmenter) writeH265(
 	pts int64,
 	au [][]byte,
 ) error {
-	codec := track.Codec.(*codecs.H265)
+	codec := *track.Codec.(*codecs.H265)
+	if track.nextCodec != nil {
+		codec = *track.nextCodec.(*codecs.H265)
+	}
+	paramsPresent := false
 	randomAccess := h265.IsRandomAccess(au)
 
 	for _, nalu := range au {
@@ -215,20 +283,21 @@ func (s *muxerSegmenter) writeH265(
 
 		switch typ {
 		case h265.NALUType_VPS_NUT:
-			if !track.stream.initFilePresent && !bytes.Equal(codec.VPS, nalu) {
-				codec.VPS = nalu
-			}
+			codec.VPS = nalu
+			paramsPresent = true
 
 		case h265.NALUType_SPS_NUT:
-			if !track.stream.initFilePresent && !bytes.Equal(codec.SPS, nalu) {
-				codec.SPS = nalu
-			}
+			codec.SPS = nalu
+			paramsPresent = true
 
 		case h265.NALUType_PPS_NUT:
-			if !track.stream.initFilePresent && !bytes.Equal(codec.PPS, nalu) {
-				codec.PPS = nalu
-			}
+			codec.PPS = nalu
+			paramsPresent = true
 		}
+	}
+
+	if paramsPresent {
+		s.updateCodec(track, &codec)
 	}
 
 	// skip samples silently until we find one with a random access point
@@ -272,7 +341,11 @@ func (s *muxerSegmenter) writeH264(
 	pts int64,
 	au [][]byte,
 ) error {
-	codec := track.Codec.(*codecs.H264)
+	codec := *track.Codec.(*codecs.H264)
+	if track.nextCodec != nil {
+		codec = *track.nextCodec.(*codecs.H264)
+	}
+	paramsPresent := false
 	randomAccess := h264.IsRandomAccess(au)
 
 	for _, nalu := range au {
@@ -280,15 +353,17 @@ func (s *muxerSegmenter) writeH264(
 
 		switch typ {
 		case h264.NALUTypeSPS:
-			if !track.stream.initFilePresent && !bytes.Equal(codec.SPS, nalu) {
-				codec.SPS = nalu
-			}
+			codec.SPS = nalu
+			paramsPresent = true
 
 		case h264.NALUTypePPS:
-			if !track.stream.initFilePresent && !bytes.Equal(codec.PPS, nalu) {
-				codec.PPS = nalu
-			}
+			codec.PPS = nalu
+			paramsPresent = true
 		}
+	}
+
+	if paramsPresent {
+		s.updateCodec(track, &codec)
 	}
 
 	// skip samples silently until we find one with a random access point
@@ -561,9 +636,12 @@ func (s *muxerSegmenter) fmp4WriteSample(
 	}
 
 	if track.isLeading {
+		segmentDuration := timestampToDuration(track.fmp4NextSample.dts, track.ClockRate) -
+			track.stream.nextSegment.(*muxerSegmentFMP4).startDTS
+
 		// switch segment
-		if randomAccess && ((timestampToDuration(track.fmp4NextSample.dts, track.ClockRate) -
-			track.stream.nextSegment.(*muxerSegmentFMP4).startDTS) >= s.segmentMinDuration) {
+		if randomAccess && (segmentDuration >= s.segmentMinDuration ||
+			(track.nextCodec != nil && segmentDuration > 0)) {
 			err = s.parent.rotateSegments(timestampToDuration(track.fmp4NextSample.dts, track.ClockRate),
 				track.fmp4NextSample.ntp)
 			if err != nil {
