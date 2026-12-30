@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/asticode/go-astits v1.17.0
-	github.com/bluenviron/mediacommon/v2 v2.11.0
+	github.com/bluenviron/mediacommon/v2 v2.11.1-0.20261230150343-d79431f42181
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
 )
