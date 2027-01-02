@@ -90,7 +90,6 @@ var testAudioTrack = &gohlslib.Track{
 			Type:          2,
 			SampleRate:    44100,
 			ChannelConfig: 2,
-			ChannelCount:  2, //nolint:staticcheck
 		},
 	},
 	ClockRate: 44100,
@@ -102,7 +101,6 @@ var testAudioTrack2 = &gohlslib.Track{
 			Type:          2,
 			SampleRate:    44100,
 			ChannelConfig: 2,
-			ChannelCount:  2, //nolint:staticcheck
 		},
 	},
 	ClockRate: 44100,
