@@ -63,6 +63,13 @@ var testH265PPS = []byte{0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40}
 
 var testAV1SequenceHeader = []byte{8, 0, 0, 0, 66, 167, 191, 230, 46, 223, 200, 66}
 
+// The same sequence header with timing info for 30000/1001 FPS.
+var testAV1SequenceHeaderWithTiming = []byte{
+	0x08, 0x04, 0x00, 0x00, 0x0f, 0xa4, 0x00, 0x03,
+	0xa9, 0x82, 0x80, 0x00, 0x02, 0x15, 0x3d, 0xff,
+	0x31, 0x76, 0xfe, 0x42, 0x10,
+}
+
 var testVP9KeyFrame = []byte{
 	0x82, 0x49, 0x83, 0x42, 0x00, 0x77, 0xf0, 0x32,
 	0x34, 0x30, 0x38, 0x24, 0x1c, 0x19, 0x40, 0x18,
@@ -919,6 +926,7 @@ func TestMuxerCodecs(t *testing.T) {
 		"h264",
 		"h265",
 		"av1",
+		"av1_with_timing",
 		"vp9",
 		"opus",
 		"opus 5.1",
@@ -927,6 +935,7 @@ func TestMuxerCodecs(t *testing.T) {
 	} {
 		t.Run(ca, func(t *testing.T) {
 			var track *gohlslib.Track
+			var av1SequenceHeader []byte
 			switch ca {
 			case "h264":
 				track = &gohlslib.Track{
@@ -938,9 +947,13 @@ func TestMuxerCodecs(t *testing.T) {
 					Codec:     &codecs.H265{VPS: testH265VPS, SPS: testH265SPS, PPS: testH265PPS},
 					ClockRate: 90000,
 				}
-			case "av1":
+			case "av1", "av1_with_timing":
+				av1SequenceHeader = testAV1SequenceHeader
+				if ca == "av1_with_timing" {
+					av1SequenceHeader = testAV1SequenceHeaderWithTiming
+				}
 				track = &gohlslib.Track{
-					Codec:     &codecs.AV1{SequenceHeader: testAV1SequenceHeader},
+					Codec:     &codecs.AV1{SequenceHeader: av1SequenceHeader},
 					ClockRate: 90000,
 				}
 			case "vp9":
@@ -1008,13 +1021,13 @@ func TestMuxerCodecs(t *testing.T) {
 				require.NoError(t, m.WriteH265(track,
 					testTime.Add(9*time.Second), 9*90000,
 					[][]byte{{0x26, 0x01, 0xaf, 0x08, 0x42, 0x23, 0x48, 0x8a, 0x43, 0xe2}}))
-			case "av1":
+			case "av1", "av1_with_timing":
 				require.NoError(t, m.WriteAV1(track,
-					testTime, 0, [][]byte{testAV1SequenceHeader}))
+					testTime, 0, [][]byte{av1SequenceHeader}))
 				require.NoError(t, m.WriteAV1(track,
-					testTime.Add(time.Second), 90000, [][]byte{testAV1SequenceHeader}))
+					testTime.Add(time.Second), 90000, [][]byte{av1SequenceHeader}))
 				require.NoError(t, m.WriteAV1(track,
-					testTime.Add(2*time.Second), 180000, [][]byte{testAV1SequenceHeader}))
+					testTime.Add(2*time.Second), 180000, [][]byte{av1SequenceHeader}))
 			case "vp9":
 				require.NoError(t, m.WriteVP9(track, testTime, 0, testVP9KeyFrame))
 				require.NoError(t, m.WriteVP9(track, testTime.Add(time.Second), 90000, testVP9KeyFrame))
@@ -1042,7 +1055,7 @@ func TestMuxerCodecs(t *testing.T) {
 				codecStr = "avc1.42c028"
 			case "h265":
 				codecStr = "hvc1.1.6.L120.90"
-			case "av1":
+			case "av1", "av1_with_timing":
 				codecStr = "av01.0.08M.08.0.110.01.01.01.0"
 			case "vp9":
 				codecStr = "vp09.00.10.08"
@@ -1057,6 +1070,12 @@ func TestMuxerCodecs(t *testing.T) {
 			byts, _, err := doRequest(m, "index.m3u8")
 			require.NoError(t, err)
 			require.Contains(t, string(byts), codecStr)
+			switch ca {
+			case "av1":
+				require.NotContains(t, string(byts), "FRAME-RATE=")
+			case "av1_with_timing":
+				require.Contains(t, string(byts), "FRAME-RATE=29.970\n")
+			}
 
 			re := regexp.MustCompile(`(\w+_stream\.m3u8)`)
 			ma := re.FindStringSubmatch(string(byts))
@@ -1089,9 +1108,9 @@ func TestMuxerCodecs(t *testing.T) {
 					SPS: testH265SPS,
 					PPS: testH265PPS,
 				}, init.Tracks[0].Codec)
-			case "av1":
+			case "av1", "av1_with_timing":
 				require.Equal(t, &mp4codecs.AV1{
-					SequenceHeader: testAV1SequenceHeader,
+					SequenceHeader: av1SequenceHeader,
 				}, init.Tracks[0].Codec)
 			case "vp9":
 				require.Equal(t, &mp4codecs.VP9{
