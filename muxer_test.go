@@ -921,6 +921,7 @@ func TestMuxerCodecs(t *testing.T) {
 		"av1",
 		"vp9",
 		"opus",
+		"opus 5.1",
 		"mpeg4_audio",
 		"flac",
 	} {
@@ -950,6 +951,11 @@ func TestMuxerCodecs(t *testing.T) {
 			case "opus":
 				track = &gohlslib.Track{
 					Codec:     &codecs.Opus{ChannelCount: 2},
+					ClockRate: 48000,
+				}
+			case "opus 5.1":
+				track = &gohlslib.Track{
+					Codec:     &codecs.Opus{ChannelCount: 6},
 					ClockRate: 48000,
 				}
 			case "mpeg4_audio":
@@ -1013,7 +1019,7 @@ func TestMuxerCodecs(t *testing.T) {
 				require.NoError(t, m.WriteVP9(track, testTime, 0, testVP9KeyFrame))
 				require.NoError(t, m.WriteVP9(track, testTime.Add(time.Second), 90000, testVP9KeyFrame))
 				require.NoError(t, m.WriteVP9(track, testTime.Add(2*time.Second), 180000, testVP9KeyFrame))
-			case "opus":
+			case "opus", "opus 5.1":
 				require.NoError(t, m.WriteOpus(track, testTime, 0, [][]byte{{0xf8}}))
 				require.NoError(t, m.WriteOpus(track, testTime.Add(time.Second), 48000, [][]byte{{0xf8}}))
 				require.NoError(t, m.WriteOpus(track, testTime.Add(2*time.Second), 96000, [][]byte{{0xf8}}))
@@ -1040,7 +1046,7 @@ func TestMuxerCodecs(t *testing.T) {
 				codecStr = "av01.0.08M.08.0.110.01.01.01.0"
 			case "vp9":
 				codecStr = "vp09.00.10.08"
-			case "opus":
+			case "opus", "opus 5.1":
 				codecStr = "Opus"
 			case "mpeg4_audio":
 				codecStr = "mp4a.40.2"
@@ -1098,6 +1104,14 @@ func TestMuxerCodecs(t *testing.T) {
 				require.Equal(t, &mp4codecs.Opus{
 					ChannelCount: 2,
 				}, init.Tracks[0].Codec)
+			case "opus 5.1":
+				require.Equal(t, &mp4codecs.Opus{
+					ChannelCount:         6,
+					ChannelMappingFamily: 1,
+					StreamCount:          4,
+					CoupledCount:         2,
+					ChannelMapping:       []uint8{0, 4, 1, 2, 3, 5},
+				}, init.Tracks[0].Codec)
 			case "mpeg4_audio":
 				require.Equal(t, &mp4codecs.MPEG4Audio{
 					Config: testAACConfig,
@@ -1123,6 +1137,23 @@ func TestMuxerCodecs(t *testing.T) {
 			require.NotEmpty(t, byts)
 		})
 	}
+}
+
+func TestMuxerRejectsUnsupportedOpusChannelCount(t *testing.T) {
+	track := &gohlslib.Track{
+		Codec:     &codecs.Opus{ChannelCount: 9},
+		ClockRate: 48000,
+	}
+	m := &gohlslib.Muxer{
+		Variant: gohlslib.MuxerVariantFMP4,
+		Tracks:  []*gohlslib.Track{track},
+	}
+	require.NoError(t, m.Start())
+	defer m.Close()
+
+	require.NoError(t, m.WriteOpus(track, testTime, 0, [][]byte{{0xf8}}))
+	err := m.WriteOpus(track, testTime.Add(time.Second), 48000, [][]byte{{0xf8}})
+	require.EqualError(t, err, "invalid channel count: 9")
 }
 
 func TestMuxerRejectsInvalidClockRate(t *testing.T) {
