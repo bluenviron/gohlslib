@@ -191,7 +191,10 @@ func (s *muxerStream) populateMultivariantPlaylist(
 
 			mv.Resolution = strconv.FormatInt(int64(sh.Width()), 10) + "x" + strconv.FormatInt(int64(sh.Height()), 10)
 
-			// TODO: FPS
+			f := sh.FPS()
+			if f != 0 {
+				mv.FrameRate = &f
+			}
 
 		case *codecs.VP9:
 			mv.Resolution = strconv.FormatInt(int64(codec.Width), 10) + "x" + strconv.FormatInt(int64(codec.Height), 10)
