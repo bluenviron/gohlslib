@@ -587,10 +587,15 @@ func (s *muxerStream) generateAndCacheInitFile() error {
 	trackID := 1
 
 	for _, track := range s.tracks {
+		codec, err := toFMP4(track.Codec)
+		if err != nil {
+			return err
+		}
+
 		init.Tracks = append(init.Tracks, &fmp4.InitTrack{
 			ID:        trackID,
 			TimeScale: uint32(track.ClockRate),
-			Codec:     toFMP4(track.Codec),
+			Codec:     codec,
 		})
 		trackID++
 	}
